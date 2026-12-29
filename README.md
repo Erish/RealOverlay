@@ -1,0 +1,46 @@
+# RealOverlay
+
+SteamVR 空間内にグリーンバック（四角 / 円形）を配置する OpenVR オーバーレイです。
+Virtual Desktop のパススルー（クロマキー）用に、指定したエリアだけを単色で覆います。
+
+配置したグリーンバックは SteamVR の Standing 空間座標に固定されます。
+HMD（カメラ）を回転・移動しても、置いた座標からは動きません（頭に追従しません）。
+
+## 機能
+
+- 形: 四角 / 円形（楕円）。円形は四隅が透明で、縁はクロマキーのにじみを避けるため硬い境界です
+- 幅・高さ（m）、不透明度、色（緑 / 青 / マゼンタ / カスタム）を指定可能
+- 「正面に配置」で HMD 正面の指定距離・左右上下オフセット位置に配置
+  - 「垂直に立てる」ON（既定）: 頭の傾きによらず垂直な面として配置
+  - OFF: 頭の向きそのままの面として配置
+- 微調整: 空間座標 X/Y/Z と Yaw/Pitch/Roll を数値で直接編集（即時反映）
+- ホットキー: `Ctrl+Alt+G` 表示/非表示、`Ctrl+Alt+R` 正面に再配置
+- 設定と配置座標は `%LocalAppData%\RealOverlay\settings.json` に保存され、次回起動時に復元
+
+## 使い方
+
+1. SteamVR を起動する
+2. `RealOverlay.exe` を起動する（SteamVR に自動接続します）
+3. 形・サイズ・色を設定し、HMD を正面に向けて「正面に配置」を押す
+4. Virtual Desktop 側でパススルーのクロマキー色をこの色（既定は緑 `#00FF00`）に合わせる
+
+## ビルド
+
+Windows で .NET 8 SDK が必要です。
+
+```powershell
+.\build.ps1
+```
+
+OpenVR SDK の C# バインディングと `openvr_api.dll` を
+[ValveSoftware/openvr](https://github.com/ValveSoftware/openvr) から取得し、
+自己完結型 win-x64 ビルドを `publish\` に出力します。
+実行時は `RealOverlay.exe` と同じフォルダに `openvr_api.dll` が必要です。
+
+## 備考
+
+- オーバーレイは `SetOverlayTransformAbsolute`（TrackingUniverseStanding）で配置するため、
+  SteamVR のルームセットアップ（Standing 原点）が基準になります。
+  ルームセットアップをやり直すと座標の意味が変わるので、再配置してください。
+- OpenVR SDK は Valve Corporation のライセンス（BSD 3-Clause）です。
+  配布物には `OpenVR-LICENSE.txt` を同梱してください。

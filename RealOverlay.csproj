@@ -1,0 +1,34 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net8.0-windows</TargetFramework>
+    <UseWindowsForms>true</UseWindowsForms>
+    <EnableWindowsTargeting>true</EnableWindowsTargeting>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <AssemblyName>RealOverlay</AssemblyName>
+    <RootNamespace>RealOverlay</RootNamespace>
+    <Version>0.1.0</Version>
+    <PlatformTarget>x64</PlatformTarget>
+  </PropertyGroup>
+
+  <!-- OpenVR SDK (Valve) is fetched by build.ps1 into third_party/openvr and is not committed.
+       openvr_api.cs is picked up by the default Compile glob once downloaded. -->
+  <ItemGroup>
+    <None Update="third_party\openvr\openvr_api.dll" Link="openvr_api.dll" Condition="Exists('third_party\openvr\openvr_api.dll')">
+      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+      <CopyToPublishDirectory>PreserveNewest</CopyToPublishDirectory>
+    </None>
+    <None Update="third_party\openvr\LICENSE.txt" Link="OpenVR-LICENSE.txt" Condition="Exists('third_party\openvr\LICENSE.txt')">
+      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+      <CopyToPublishDirectory>PreserveNewest</CopyToPublishDirectory>
+    </None>
+  </ItemGroup>
+
+  <Target Name="RequireOpenVrSdk" BeforeTargets="CoreCompile">
+    <Error Condition="!Exists('third_party\openvr\openvr_api.cs') Or !Exists('third_party\openvr\openvr_api.dll')"
+           Text="OpenVR SDK がありません。build.ps1 を実行してください（ValveSoftware/openvr から取得します）。" />
+  </Target>
+
+</Project>
