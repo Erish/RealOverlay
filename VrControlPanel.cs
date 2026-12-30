@@ -17,8 +17,10 @@ internal sealed partial class MainForm
     private const int PanelTexH = 680;
     private const float BorderZone = 48f; // panel-coordinate px grabbable as frame
     private const float HandleMargin = 96f; // panel-coordinate px above the green screen
-    private static readonly RectangleF HandleRect = new(372, -84, 280, 66);
-    private static readonly RectangleF HandleHitRect = new(332, -96, 360, 92);
+    private static readonly RectangleF HandleRect = new(232, -84, 280, 66);
+    private static readonly RectangleF HandleHitRect = new(212, -96, 320, 92);
+    private static readonly RectangleF RotateRect = new(552, -84, 240, 66);
+    private static readonly RectangleF RotateHitRect = new(542, -96, 260, 92);
     private float CanvasMargin => _settingsUiVisible ? HandleMargin : 0f;
     private float CanvasPanelH => PanelTexH + CanvasMargin;
 
@@ -63,6 +65,7 @@ internal sealed partial class MainForm
 
     // handle-drag move state (controller pose follows 1:1, incl. push/pull)
     private bool _draggingHandle;
+    private bool _draggingRotate;
     private uint _handleControllerIndex = OpenVR.k_unMaxTrackedDeviceCount;
     private uint _pointerControllerIndex = OpenVR.k_unMaxTrackedDeviceCount;
     private uint _lastRayControllerIndex = OpenVR.k_unMaxTrackedDeviceCount;
@@ -301,7 +304,7 @@ internal sealed partial class MainForm
             _settings.ColorArgb, _greenTexH,
             _d3dPath == false ? "" : (_hoverId ?? ""),
             _d3dPath == false ? "" : (_heldButtonId ?? ""),
-            _d3dPath == false ? "" : _draggingHandle.ToString());
+            _d3dPath == false ? "" : (_draggingHandle.ToString() + _draggingRotate));
         if (!force && signature == _lastUiSignature) return;
         if (!force && (DateTime.Now - _lastUiUploadAt).TotalMilliseconds <
             (_d3dPath == false ? 120 : 33))
@@ -394,6 +397,14 @@ internal sealed partial class MainForm
             LineAlignment = StringAlignment.Center
         };
         g.DrawString("≡ 移動（前後も可）", font, white, HandleRect, format);
+        bool rotateActive = _draggingRotate || _hoverId == "rotate";
+        using var rotateBg = new SolidBrush(rotateActive
+            ? Color.FromArgb(255, 180, 110, 0)
+            : Color.FromArgb(230, 72, 52, 38));
+        using var rotateBorder = new Pen(Color.Orange, 4);
+        g.FillRectangle(rotateBg, RotateRect);
+        g.DrawRectangle(rotateBorder, RotateRect.X, RotateRect.Y, RotateRect.Width, RotateRect.Height);
+        g.DrawString("⟳ 回転", font, white, RotateRect, format);
     }
 
     private void DrawUiElements(Graphics g)
@@ -541,9 +552,11 @@ internal sealed partial class MainForm
             PollInputActions();
             if (_draggingHandle && (_mouseDown || _actionDown))
                 ApplyHandlePoseDrag();
+            if (_draggingRotate && (_mouseDown || _actionDown))
+                ApplyRotateDrag();
             // If the button-up event was lost (released off-panel), do not
             // leave a button stuck in the held/repeating state.
-            if (_mouseDown && !_actionDown && !_draggingHandle && !_resizing
+            if (_mouseDown && !_actionDown && !_draggingHandle && !_draggingRotate && !_resizing
                 && _dragSliderId == null &&
                 (DateTime.Now - _lastMouseEventAt).TotalMilliseconds > 1200)
             {
@@ -627,9 +640,15 @@ internal sealed partial class MainForm
             : null;
         _hoverId = fromGreen && _settingsUiVisible && point is { } hp && HandleHitRect.Contains(hp)
             ? "handle"
-            : hit?.Id;
+            : fromGreen && _settingsUiVisible && point is { } rp2 && RotateHitRect.Contains(rp2)
+                ? "rotate"
+                : hit?.Id;
 
-        if (down && fromGreen && _settingsUiVisible && point is { } hdp && HandleHitRect.Contains(hdp))
+        if (down && fromGreen && _settingsUiVisible && point is { } rdp && RotateHitRect.Contains(rdp))
+        {
+            StartRotateDrag();
+        }
+        else if (down && fromGreen && _settingsUiVisible && point is { } hdp && HandleHitRect.Contains(hdp))
         {
             StartHandleDrag(hdp);
         }
@@ -716,6 +735,12 @@ internal sealed partial class MainForm
             {
                 _resizing = false;
                 Log($"border resize end {_settings.Width:F2}x{_settings.Height:F2} m");
+            }
+            if (_draggingRotate)
+            {
+                _draggingRotate = false;
+                Log($"rotate end yaw={_settings.Yaw:F1} pitch={_settings.Pitch:F1}");
+                RedrawUi(force: true);
             }
             if (_draggingHandle)
             {
@@ -840,6 +865,30 @@ internal sealed partial class MainForm
         return true;
     }
 
+    private void StartRotateDrag()
+    {
+        _draggingRotate = true;
+        _handleControllerIndex = _lastRayControllerIndex;
+        _handleStartYaw = _settings.Yaw;
+        _handleStartPitch = _settings.Pitch;
+        if (TryGetControllerRay(_handleControllerIndex, out _, out var rayDir))
+            (_handleGrabCtrlYaw, _handleGrabCtrlPitch) = ControllerYawPitch(rayDir);
+        Log($"rotate drag start controller={_handleControllerIndex}");
+        RedrawUi(force: true);
+    }
+
+    private void ApplyRotateDrag()
+    {
+        if (!TryGetControllerRay(_handleControllerIndex, out _, out var direction))
+            return;
+        var (ctrlYaw, ctrlPitch) = ControllerYawPitch(direction);
+        _settings.Yaw = _handleStartYaw + WrapDegrees(ctrlYaw - _handleGrabCtrlYaw);
+        _settings.Pitch = Math.Clamp(
+            _handleStartPitch + (ctrlPitch - _handleGrabCtrlPitch), -89, 89);
+        ApplyTransform();
+        SyncDesktopControls();
+    }
+
     /// <summary>
     /// While the handle is held it follows the controller's pointer (laser)
     /// position: the grab point stays under the laser as the controller
@@ -851,12 +900,7 @@ internal sealed partial class MainForm
     {
         if (!TryGetControllerRay(_handleControllerIndex, out var origin, out var direction))
             return;
-        // Controller rotation while holding the handle turns the green
-        // screen: yaw/pitch follow the pointing direction's change.
-        var (ctrlYaw, ctrlPitch) = ControllerYawPitch(direction);
-        _settings.Yaw = _handleStartYaw + WrapDegrees(ctrlYaw - _handleGrabCtrlYaw);
-        _settings.Pitch = Math.Clamp(
-            _handleStartPitch + (ctrlPitch - _handleGrabCtrlPitch), -89, 89);
+        // Move handle does not rotate (rotation is the rotate handle).
         // Follow the native controller pointer: its ray hit in panel
         // coordinates (no mouse-event coordinates), converted to a world
         // point on the overlay, moving the center so the handle stays
