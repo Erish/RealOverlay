@@ -19,6 +19,10 @@ internal static class Program
             return;
         }
         ApplicationConfiguration.Initialize();
+        AppDomain.CurrentDomain.UnhandledException += (_, e) =>
+            MainForm.Log($"unhandled exception: {e.ExceptionObject}");
+        Application.ThreadException += (_, e) =>
+            MainForm.Log($"thread exception: {e.Exception}");
         Application.Run(new MainForm());
     }
 }

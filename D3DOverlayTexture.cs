@@ -31,13 +31,17 @@ internal sealed class D3DOverlayTexture : IDisposable
         if (_deviceFailed) return false;
         try
         {
+            MainForm.Log("d3d: creating device");
             _device = D3D11.D3D11CreateDevice(
-                DriverType.Hardware, DeviceCreationFlags.BgraSupport);
+                DriverType.Hardware, DeviceCreationFlags.BgraSupport,
+                FeatureLevel.Level_11_0);
             _context = _device.ImmediateContext;
+            MainForm.Log("d3d: device created");
             return true;
         }
-        catch
+        catch (Exception ex)
         {
+            MainForm.Log($"d3d: device creation failed: {ex.GetType().Name}: {ex.Message}");
             _deviceFailed = true;
             return false;
         }
@@ -55,6 +59,7 @@ internal sealed class D3DOverlayTexture : IDisposable
         {
             if (_texture == null || _width != width || _height != height)
             {
+                MainForm.Log($"d3d: creating shared texture {width}x{height}");
                 _texture?.Dispose();
                 _texture = _device!.CreateTexture2D(new Texture2DDescription
                 {
@@ -73,6 +78,7 @@ internal sealed class D3DOverlayTexture : IDisposable
                 _sharedHandle = resource.SharedHandle;
                 _width = width;
                 _height = height;
+                MainForm.Log($"d3d: shared handle={_sharedHandle}");
                 if (_sharedHandle == IntPtr.Zero) return false;
             }
 
@@ -86,10 +92,13 @@ internal sealed class D3DOverlayTexture : IDisposable
                 eColorSpace = EColorSpace.Gamma
             };
             var err = OpenVR.Overlay.SetOverlayTexture(overlayHandle, ref texture);
+            if (err != EVROverlayError.None)
+                MainForm.Log($"d3d: SetOverlayTexture -> {err}");
             return err == EVROverlayError.None;
         }
-        catch
+        catch (Exception ex)
         {
+            MainForm.Log($"d3d: upload failed: {ex.GetType().Name}: {ex.Message}");
             return false;
         }
     }
