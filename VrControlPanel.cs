@@ -290,7 +290,7 @@ internal sealed partial class MainForm
 
         _greenTexH = Math.Clamp(
             (int)Math.Round(PanelTexW * _settings.Height / _settings.Width
-                            * CanvasPanelH / PanelTexH), 256, 1200);
+                            * CanvasPanelH / PanelTexH), 256, 4096);
         string signature = string.Join("|",
             _settingsUiVisible, _visible, _settings.Circle, _settings.Upright,
             _settings.Width.ToString("F2"), _settings.Height.ToString("F2"),
@@ -767,7 +767,10 @@ internal sealed partial class MainForm
             if (RayPlaneHit(rayOrigin, rayDir, _handleStartCenter, back0, out var hit))
                 _handleGrabOffset = handleCenter + hit * -1;
         }
-        Log($"handle drag start controller={_handleControllerIndex}");
+        Log($"handle drag start controller={_handleControllerIndex} " +
+            $"role={OpenVR.System.GetControllerRoleForTrackedDeviceIndex(_handleControllerIndex)} " +
+            $"size={_settings.Width:F2}x{_settings.Height:F2} yaw={_settings.Yaw:F1} pitch={_settings.Pitch:F1} " +
+            $"pos=({_settings.PosX:F2},{_settings.PosY:F2},{_settings.PosZ:F2})");
         RedrawUi(force: true);
     }
 
