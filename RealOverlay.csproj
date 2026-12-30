@@ -9,7 +9,7 @@
     <ImplicitUsings>disable</ImplicitUsings>
     <AssemblyName>RealOverlay</AssemblyName>
     <RootNamespace>RealOverlay</RootNamespace>
-    <Version>0.7.3</Version>
+    <Version>0.7.4</Version>
     <PlatformTarget>x64</PlatformTarget>
   </PropertyGroup>
 
@@ -30,6 +30,16 @@
        RealOverlay.MainWindow.resources output (MSB3577 on SDK 9).
        GDI+ comes from System.Drawing.Common; the color picker is the
        Win32 common dialog via P/Invoke. -->
+
+  <!-- Pin the XAML items explicitly: a duplicate Page/EmbeddedResource
+       entry for MainWindow.xaml (seen on SDK 9) generates
+       RealOverlay.MainWindow.resources twice (MSB3577). -->
+  <ItemGroup>
+    <Page Remove="**\*.xaml" />
+    <Page Include="MainWindow.xaml" />
+    <EmbeddedResource Remove="**\*.xaml" />
+    <EmbeddedResource Remove="**\*.resx" />
+  </ItemGroup>
 
   <ItemGroup>
     <PackageReference Include="Vortice.Direct3D11" Version="3.9.0" />
