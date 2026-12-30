@@ -16,6 +16,10 @@ internal sealed partial class MainForm
     private const int PanelTexW = 1024;
     private const int PanelTexH = 680;
     private const float BorderZone = 30f; // panel-coordinate px grabbable as frame
+    private const float HandleMargin = 96f; // panel-coordinate px above the green screen
+    private static readonly RectangleF HandleRect = new(372, -84, 280, 66);
+    private float CanvasMargin => _settingsUiVisible ? HandleMargin : 0f;
+    private float CanvasPanelH => PanelTexH + CanvasMargin;
 
     private readonly System.Windows.Forms.Timer _vrTimer = new() { Interval = 33 };
 
@@ -46,6 +50,14 @@ internal sealed partial class MainForm
     private PointF _resizeStartPoint;
     private double _resizeStartWidth, _resizeStartHeight;
     private Vec3 _resizeStartCenter;
+
+    // handle-drag move state (controller pose follows 1:1, incl. push/pull)
+    private bool _draggingHandle;
+    private uint _handleControllerIndex = OpenVR.k_unMaxTrackedDeviceCount;
+    private uint _lastRayControllerIndex = OpenVR.k_unMaxTrackedDeviceCount;
+    private Vec3 _handleGrabControllerPos;
+    private Vec3 _handleStartCenter;
+    private PointF _handleStartPoint;
 
     private sealed record PanelElement(string Id, RectangleF Rect, string Label, bool IsSlider = false);
 
@@ -173,6 +185,7 @@ internal sealed partial class MainForm
             _pointerPx = null;
             _hoverId = null;
             _resizing = false;
+            _draggingHandle = false;
         }
 
         // SteamVR owns the controller laser for overlays: legacy
@@ -184,6 +197,7 @@ internal sealed partial class MainForm
 
         SaveSettings();
         UpdatePanelButton();
+        ApplyTransform();
         RedrawUi(force: true);
     }
 
@@ -223,7 +237,8 @@ internal sealed partial class MainForm
         }
 
         _greenTexH = Math.Clamp(
-            (int)Math.Round(PanelTexW * _settings.Height / _settings.Width), 256, 1024);
+            (int)Math.Round(PanelTexW * _settings.Height / _settings.Width
+                            * CanvasPanelH / PanelTexH), 256, 1200);
         string signature = string.Join("|",
             _settingsUiVisible, _visible, _settings.Circle, _settings.Upright,
             _settings.Width.ToString("F2"), _settings.Height.ToString("F2"),
@@ -247,27 +262,30 @@ internal sealed partial class MainForm
             {
                 g.SmoothingMode = System.Drawing.Drawing2D.SmoothingMode.AntiAlias;
                 g.Clear(Color.Transparent);
+                // Panel coordinates: green screen is 0..1024 x 0..680, the
+                // move handle sits above it at negative y in the margin.
+                g.ScaleTransform(1f, (float)_greenTexH / CanvasPanelH);
+                g.TranslateTransform(0, CanvasMargin);
                 using var keyBrush = new SolidBrush(Color.FromArgb(_settings.ColorArgb));
                 if (_settings.Circle)
-                    g.FillEllipse(keyBrush, 0, 0, PanelTexW, _greenTexH);
+                    g.FillEllipse(keyBrush, 0, 0, PanelTexW, PanelTexH);
                 else
-                    g.FillRectangle(keyBrush, 0, 0, PanelTexW, _greenTexH);
+                    g.FillRectangle(keyBrush, 0, 0, PanelTexW, PanelTexH);
 
                 if (_settingsUiVisible)
                 {
-                    var state = g.Save();
-                    g.ScaleTransform(1f, (float)_greenTexH / PanelTexH);
                     using (var backing = new SolidBrush(Color.FromArgb(175, 26, 32, 44)))
                         g.FillRectangle(backing, 0, 0, PanelTexW, PanelTexH);
                     DrawUiElements(g);
-                    g.Restore(state);
 
                     // Border frame around the green screen (draggable).
                     using var framePen = new Pen(Color.Cyan, 10);
                     if (_settings.Circle)
-                        g.DrawEllipse(framePen, 5, 5, PanelTexW - 10, _greenTexH - 10);
+                        g.DrawEllipse(framePen, 5, 5, PanelTexW - 10, PanelTexH - 10);
                     else
-                        g.DrawRectangle(framePen, 5, 5, PanelTexW - 10, _greenTexH - 10);
+                        g.DrawRectangle(framePen, 5, 5, PanelTexW - 10, PanelTexH - 10);
+
+                    DrawHandle(g);
                 }
             }
             var rgba = BitmapToRgba(bitmap);
@@ -304,6 +322,25 @@ internal sealed partial class MainForm
         }
     }
 
+    private void DrawHandle(Graphics g)
+    {
+        bool active = _draggingHandle || _hoverId == "handle";
+        using var bg = new SolidBrush(active
+            ? Color.FromArgb(255, 0, 150, 180)
+            : Color.FromArgb(230, 38, 52, 72));
+        using var border = new Pen(Color.Cyan, 4);
+        g.FillRectangle(bg, HandleRect);
+        g.DrawRectangle(border, HandleRect.X, HandleRect.Y, HandleRect.Width, HandleRect.Height);
+        using var font = new Font("Yu Gothic UI", 26, FontStyle.Bold);
+        using var white = new SolidBrush(Color.White);
+        var format = new StringFormat
+        {
+            Alignment = StringAlignment.Center,
+            LineAlignment = StringAlignment.Center
+        };
+        g.DrawString("≡ 移動（前後も可）", font, white, HandleRect, format);
+    }
+
     private void DrawUiElements(Graphics g)
     {
         using var titleFont = new Font("Yu Gothic UI", 34, FontStyle.Bold);
@@ -318,7 +355,7 @@ internal sealed partial class MainForm
         };
 
         g.DrawString("RealOverlay 設定", titleFont, white, 40, 18);
-        g.DrawString("両グリップ同時押し: 設定UI表示/非表示　枠線ドラッグ: リサイズ",
+        g.DrawString("両グリップ: 設定UI開閉　枠線: リサイズ　上のハンドル: 移動",
             smallFont, gray, 380, 30);
 
         foreach (var el in PanelElements())
@@ -403,6 +440,8 @@ internal sealed partial class MainForm
             if (_settingsUiVisible) PollOverlayMouseEvents(_handle, fromGreen: true);
             PollOverlayMouseEvents(_dashboardHandle, fromGreen: false);
             PollInputActions();
+            if (_draggingHandle && (_mouseDown || _actionDown))
+                ApplyHandlePoseDrag();
             // If the button-up event was lost (released off-panel), do not
             // leave a button stuck in the held/repeating state.
             if (_mouseDown && !_actionDown &&
@@ -439,7 +478,9 @@ internal sealed partial class MainForm
             float texH = fromGreen ? _greenTexH : PanelTexH;
             float mx = vrEvent.data.mouse.x, my = vrEvent.data.mouse.y;
             if (mx <= 1.5f && my <= 1.5f) { mx *= PanelTexW; my *= texH; }
-            var point = new PointF(mx, (texH - my) / texH * PanelTexH);
+            var point = new PointF(mx, fromGreen
+                ? (texH - my) / texH * CanvasPanelH - CanvasMargin
+                : (texH - my) / texH * PanelTexH);
             bool down = type == EVREventType.VREvent_MouseButtonDown && !_mouseDown;
             bool up = type == EVREventType.VREvent_MouseButtonUp;
             _lastMouseEventAt = DateTime.Now;
@@ -462,9 +503,15 @@ internal sealed partial class MainForm
         var hit = point is { } p
             ? elements.FirstOrDefault(e => e.Rect.Contains(p))
             : null;
-        _hoverId = hit?.Id;
+        _hoverId = fromGreen && _settingsUiVisible && point is { } hp && HandleRect.Contains(hp)
+            ? "handle"
+            : hit?.Id;
 
-        if (down && fromGreen && _settingsUiVisible && point is { } dp && IsBorderPoint(dp))
+        if (down && fromGreen && _settingsUiVisible && point is { } hdp && HandleRect.Contains(hdp))
+        {
+            StartHandleDrag(hdp);
+        }
+        else if (down && fromGreen && _settingsUiVisible && point is { } dp && IsBorderPoint(dp))
         {
             _resizing = true;
             _resizeLeft = dp.X < BorderZone;
@@ -492,6 +539,11 @@ internal sealed partial class MainForm
                 _lastRepeat = DateTime.Now;
                 ActivateButton(hit.Id);
             }
+        }
+        else if (held && _draggingHandle &&
+                 _handleControllerIndex >= OpenVR.k_unMaxTrackedDeviceCount && point is { } mp)
+        {
+            ApplyHandlePlaneMove(mp);
         }
         else if (held && _resizing && point is { } rp)
         {
@@ -522,6 +574,11 @@ internal sealed partial class MainForm
                 _resizing = false;
                 Log($"border resize end {_settings.Width:F2}x{_settings.Height:F2} m");
             }
+            if (_draggingHandle)
+            {
+                _draggingHandle = false;
+                Log($"handle move end pos=({_settings.PosX:F2},{_settings.PosY:F2},{_settings.PosZ:F2})");
+            }
             if (_greenTextureDirty) RedrawUi(force: true);
             SaveSettings();
         }
@@ -531,6 +588,82 @@ internal sealed partial class MainForm
     private static bool IsBorderPoint(PointF p) =>
         p.X < BorderZone || p.X > PanelTexW - BorderZone ||
         p.Y < BorderZone || p.Y > PanelTexH - BorderZone;
+
+    private void StartHandleDrag(PointF point)
+    {
+        _draggingHandle = true;
+        _handleStartPoint = point;
+        _handleStartCenter = new Vec3(_settings.PosX, _settings.PosY, _settings.PosZ);
+        _handleControllerIndex = _lastRayControllerIndex;
+        if (!TryGetControllerPos(_handleControllerIndex, out _handleGrabControllerPos))
+        {
+            // Fall back to whichever controller is nearest the green screen.
+            _handleControllerIndex = OpenVR.k_unMaxTrackedDeviceCount;
+            double best = double.MaxValue;
+            for (uint i = 1; i < OpenVR.k_unMaxTrackedDeviceCount; i++)
+            {
+                if (OpenVR.System.GetTrackedDeviceClass(i) != ETrackedDeviceClass.Controller)
+                    continue;
+                if (!TryGetControllerPos(i, out var pos)) continue;
+                double d = (pos + _handleStartCenter * -1).Length;
+                if (d < best)
+                {
+                    best = d;
+                    _handleControllerIndex = i;
+                    _handleGrabControllerPos = pos;
+                }
+            }
+        }
+        Log($"handle drag start controller={_handleControllerIndex}");
+        RedrawUi(force: true);
+    }
+
+    private bool TryGetControllerPos(uint index, out Vec3 pos)
+    {
+        pos = new Vec3(0, 0, 0);
+        if (index >= OpenVR.k_unMaxTrackedDeviceCount) return false;
+        var poses = new TrackedDevicePose_t[OpenVR.k_unMaxTrackedDeviceCount];
+        OpenVR.System.GetDeviceToAbsoluteTrackingPose(
+            ETrackingUniverseOrigin.TrackingUniverseStanding, 0f, poses);
+        if (!poses[index].bPoseIsValid) return false;
+        var m = poses[index].mDeviceToAbsoluteTracking;
+        pos = new Vec3(m.m3, m.m7, m.m11);
+        return true;
+    }
+
+    /// <summary>
+    /// While the handle is held the green screen follows the controller's
+    /// movement 1:1 in all axes: sideways/up-down moves it in its plane,
+    /// pushing the controller forward moves it away, pulling back brings
+    /// it closer.
+    /// </summary>
+    private void ApplyHandlePoseDrag()
+    {
+        if (!TryGetControllerPos(_handleControllerIndex, out var pos)) return;
+        var center = _handleStartCenter + (pos + _handleGrabControllerPos * -1);
+        if (Math.Abs(center.X - _settings.PosX) < 0.001 &&
+            Math.Abs(center.Y - _settings.PosY) < 0.001 &&
+            Math.Abs(center.Z - _settings.PosZ) < 0.001)
+            return;
+        _settings.PosX = center.X;
+        _settings.PosY = center.Y;
+        _settings.PosZ = center.Z;
+        ApplyTransform();
+        SyncDesktopControls();
+    }
+
+    private void ApplyHandlePlaneMove(PointF point)
+    {
+        var (right, up, _) = BasisFromEuler(_settings.Yaw, _settings.Pitch, _settings.Roll);
+        double dxM = (point.X - _handleStartPoint.X) / PanelTexW * _settings.Width;
+        double dyM = (point.Y - _handleStartPoint.Y) / PanelTexH * _settings.Height;
+        var center = _handleStartCenter + right * dxM + up * (-dyM);
+        _settings.PosX = center.X;
+        _settings.PosY = center.Y;
+        _settings.PosZ = center.Z;
+        ApplyTransform();
+        SyncDesktopControls();
+    }
 
     private void ApplyBorderResize(PointF point)
     {

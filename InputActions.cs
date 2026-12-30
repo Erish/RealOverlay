@@ -235,8 +235,9 @@ internal sealed partial class MainForm
             if (results.fDistance >= bestDistance) continue;
 
             bestDistance = results.fDistance;
+            _lastRayControllerIndex = i;
             bestPoint = new PointF(results.vUVs.v0 * PanelTexW,
-                (1f - results.vUVs.v1) * PanelTexH);
+                (1f - results.vUVs.v1) * CanvasPanelH - CanvasMargin);
             var role = OpenVR.System.GetControllerRoleForTrackedDeviceIndex(i);
             ulong hand = role == ETrackedControllerRole.LeftHand ? _leftHandHandle : _rightHandHandle;
             triggerDown = ReadDigitalAction(_triggerActionHandle, hand);

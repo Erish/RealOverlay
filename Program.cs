@@ -533,15 +533,20 @@ internal sealed partial class MainForm : Form
     private void ApplyTransform()
     {
         if (!_connected) return;
-        ReadTransform();
 
         var (right, up, back) = BasisFromEuler(_settings.Yaw, _settings.Pitch, _settings.Roll);
 
+        // While the settings UI is shown the texture canvas extends above
+        // the green screen to hold the move handle, so the canvas center
+        // sits half the margin above the green-screen center.
+        var center = new Vec3(_settings.PosX, _settings.PosY, _settings.PosZ)
+                     + up * (_settings.Height / PanelTexH * (CanvasMargin / 2.0));
+
         var matrix = new HmdMatrix34_t
         {
-            m0 = (float)right.X, m1 = (float)up.X, m2 = (float)back.X, m3 = (float)_settings.PosX,
-            m4 = (float)right.Y, m5 = (float)up.Y, m6 = (float)back.Y, m7 = (float)_settings.PosY,
-            m8 = (float)right.Z, m9 = (float)up.Z, m10 = (float)back.Z, m11 = (float)_settings.PosZ
+            m0 = (float)right.X, m1 = (float)up.X, m2 = (float)back.X, m3 = (float)center.X,
+            m4 = (float)right.Y, m5 = (float)up.Y, m6 = (float)back.Y, m7 = (float)center.Y,
+            m8 = (float)right.Z, m9 = (float)up.Z, m10 = (float)back.Z, m11 = (float)center.Z
         };
 
         var err = OpenVR.Overlay.SetOverlayTransformAbsolute(
