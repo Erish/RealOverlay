@@ -857,12 +857,13 @@ internal sealed partial class MainForm
         _settings.Yaw = _handleStartYaw + WrapDegrees(ctrlYaw - _handleGrabCtrlYaw);
         _settings.Pitch = Math.Clamp(
             _handleStartPitch + (ctrlPitch - _handleGrabCtrlPitch), -89, 89);
-        // Follow the SteamVR pointer itself: its panel coordinates from
-        // the mouse events, converted to a world point on the overlay,
-        // and move the center so the handle stays under that point.
+        // Follow the native controller pointer: its ray hit in panel
+        // coordinates (no mouse-event coordinates), converted to a world
+        // point on the overlay, moving the center so the handle stays
+        // under that point.
         double depthShift = Dot(origin + _handleGrabControllerPos * -1, _handleStartBack);
         var center = new Vec3(_settings.PosX, _settings.PosY, _settings.PosZ);
-        if (_lastMousePoint is { } mp)
+        if (_rayHitPoints.TryGetValue(_handleControllerIndex, out var mp))
         {
             var (right, up, _) = BasisFromEuler(_settings.Yaw, _settings.Pitch, _settings.Roll);
             double localX = (mp.X / PanelTexW - 0.5) * _settings.Width;
