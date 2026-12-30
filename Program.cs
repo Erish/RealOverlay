@@ -51,9 +51,10 @@ internal sealed class Settings
     public double Yaw { get; set; }
     public double Pitch { get; set; }
     public double Roll { get; set; }
+    public bool PanelVisible { get; set; } = true;
 }
 
-internal sealed class MainForm : Form
+internal sealed partial class MainForm : Form
 {
     private const string OverlayKey = "erish.realoverlay.greenscreen";
     private const string OverlayName = "RealOverlay Green Screen";
@@ -65,6 +66,7 @@ internal sealed class MainForm : Form
     private readonly Panel _colorPreview = new() { Width = 44, Height = 24, BorderStyle = BorderStyle.FixedSingle };
     private readonly CheckBox _upright = new() { Text = "垂直に立てる（頭の傾きに合わせない）", AutoSize = true };
     private readonly Button _toggleButton = new() { Text = "表示する", Width = 130, Height = 34 };
+    private readonly Button _panelButton = new() { Text = "VRパネル", Width = 110, Height = 34 };
     private readonly System.Windows.Forms.Timer _eventTimer = new() { Interval = 100 };
 
     private NumericUpDown _width = null!, _height = null!, _alpha = null!;
@@ -82,12 +84,12 @@ internal sealed class MainForm : Form
     [DllImport("user32.dll")]
     private static extern bool UnregisterHotKey(IntPtr hWnd, int id);
     private const uint ModAlt = 0x0001, ModControl = 0x0002;
-    private const int HotkeyToggle = 1, HotkeyPlace = 2;
+    private const int HotkeyToggle = 1, HotkeyPlace = 2, HotkeyPanel = 3;
 
     public MainForm()
     {
         Text = "RealOverlay - SteamVR グリーンバック";
-        ClientSize = new Size(540, 700);
+        ClientSize = new Size(540, 740);
         MinimumSize = new Size(500, 640);
         Font = new Font("Yu Gothic UI", 10f);
 
@@ -101,7 +103,8 @@ internal sealed class MainForm : Form
             AutoSize = true,
             Padding = new Padding(4, 8, 4, 0),
             Text = "配置後は SteamVR 空間（Standing 原点）に固定され、頭を回転・移動しても動きません。\n" +
-                   "ホットキー: Ctrl+Alt+G 表示/非表示、Ctrl+Alt+R 正面に再配置\n" +
+                   "SteamVR内パネル: コントローラーを向けてトリガーで操作（ダッシュボードにも表示）\n" +
+                   "ホットキー: Ctrl+Alt+G 表示/非表示、Ctrl+Alt+R 正面に再配置、Ctrl+Alt+C VRパネル\n" +
                    "Virtual Desktop 側でパススルーのクロマキー色をこの色に合わせてください。"
         });
         Controls.Add(root);
@@ -114,14 +117,17 @@ internal sealed class MainForm : Form
         {
             RegisterHotKey(Handle, HotkeyToggle, ModControl | ModAlt, (uint)Keys.G);
             RegisterHotKey(Handle, HotkeyPlace, ModControl | ModAlt, (uint)Keys.R);
+            RegisterHotKey(Handle, HotkeyPanel, ModControl | ModAlt, (uint)Keys.C);
             Connect();
             _eventTimer.Start();
+            _vrTimer.Start();
         };
         FormClosing += (_, _) =>
         {
             SaveSettings();
             UnregisterHotKey(Handle, HotkeyToggle);
             UnregisterHotKey(Handle, HotkeyPlace);
+            UnregisterHotKey(Handle, HotkeyPanel);
             Disconnect();
         };
     }
@@ -206,6 +212,8 @@ internal sealed class MainForm : Form
         buttons.Controls.Add(place);
         _toggleButton.Click += (_, _) => SetVisible(!_visible);
         buttons.Controls.Add(_toggleButton);
+        _panelButton.Click += (_, _) => ToggleVrPanel();
+        buttons.Controls.Add(_panelButton);
         var reconnect = new Button { Text = "SteamVR 再接続", Width = 140, Height = 34 };
         reconnect.Click += (_, _) => { Disconnect(); Connect(); };
         buttons.Controls.Add(reconnect);
@@ -352,6 +360,7 @@ internal sealed class MainForm : Form
             OpenVR.Overlay.SetOverlaySortOrder(_handle, 100);
             RefreshTexture();
             ApplyAlpha();
+            CreateVrPanel();
             if (_settings.Placed)
             {
                 ApplyTransform();
@@ -375,6 +384,7 @@ internal sealed class MainForm : Form
     private void Disconnect()
     {
         if (!_connected) return;
+        DestroyVrPanel();
         try
         {
             if (_handle != OpenVR.k_ulOverlayHandleInvalid)
@@ -537,24 +547,26 @@ internal sealed class MainForm : Form
     private static double RadToDeg(double r) => r * 180.0 / Math.PI;
     private static double DegToRad(double d) => d * Math.PI / 180.0;
 
+    /// <summary>Rotation basis for R = Ry(yaw) * Rx(pitch) * Rz(roll); columns are right / up / back.</summary>
+    private static (Vec3 Right, Vec3 Up, Vec3 Back) BasisFromEuler(double yawDeg, double pitchDeg, double rollDeg)
+    {
+        double yaw = DegToRad(yawDeg), pitch = DegToRad(pitchDeg), roll = DegToRad(rollDeg);
+        double cy = Math.Cos(yaw), sy = Math.Sin(yaw);
+        double cp = Math.Cos(pitch), sp = Math.Sin(pitch);
+        double cr = Math.Cos(roll), sr = Math.Sin(roll);
+        return (
+            new Vec3(cy * cr + sy * sp * sr, cp * sr, -sy * cr + cy * sp * sr),
+            new Vec3(-cy * sr + sy * sp * cr, cp * cr, sy * sr + cy * sp * cr),
+            new Vec3(sy * cp, -sp, cy * cp));
+    }
+
     /// <summary>Applies the absolute Standing-space transform from the fine-adjust values.</summary>
     private void ApplyTransform()
     {
         if (!_connected) return;
         ReadTransform();
 
-        double yaw = DegToRad(_settings.Yaw);
-        double pitch = DegToRad(_settings.Pitch);
-        double roll = DegToRad(_settings.Roll);
-
-        // R = Ry(yaw) * Rx(pitch) * Rz(roll); columns are right / up / back.
-        double cy = Math.Cos(yaw), sy = Math.Sin(yaw);
-        double cp = Math.Cos(pitch), sp = Math.Sin(pitch);
-        double cr = Math.Cos(roll), sr = Math.Sin(roll);
-
-        var right = new Vec3(cy * cr + sy * sp * sr, cp * sr, -sy * cr + cy * sp * sr);
-        var up = new Vec3(-cy * sr + sy * sp * cr, cp * cr, sy * sr + cy * sp * cr);
-        var back = new Vec3(sy * cp, -sp, cy * cp);
+        var (right, up, back) = BasisFromEuler(_settings.Yaw, _settings.Pitch, _settings.Roll);
 
         var matrix = new HmdMatrix34_t
         {
@@ -598,6 +610,7 @@ internal sealed class MainForm : Form
         {
             if (msg.WParam.ToInt32() == HotkeyToggle) SetVisible(!_visible);
             else if (msg.WParam.ToInt32() == HotkeyPlace) PlaceInFront(show: true);
+            else if (msg.WParam.ToInt32() == HotkeyPanel) ToggleVrPanel();
         }
         base.WndProc(ref msg);
     }
