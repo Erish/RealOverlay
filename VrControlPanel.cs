@@ -70,7 +70,10 @@ internal sealed partial class MainForm
     private Vec3 _handleStartCenter;
     private PointF _handleStartPoint;
     private Vec3 _handleGrabOffset;
-    private Vec3 _handleStartBack = new(0, 0, 1); // handle center minus pointer hit point at grab
+    private Vec3 _handleStartBack = new(0, 0, 1);
+    private Vec3 _handleStartRight = new(1, 0, 0);
+    private Vec3 _handleStartUp = new(0, 1, 0);
+    private double _handleGrabDistance = 1.0; // handle center minus pointer hit point at grab
     private double _handleStartYaw, _handleStartPitch;
     private double _handleGrabCtrlYaw, _handleGrabCtrlPitch;
     private double _lastAppliedYaw = double.NaN, _lastAppliedPitch = double.NaN;
@@ -761,8 +764,12 @@ internal sealed partial class MainForm
         if (TryGetControllerRay(_handleControllerIndex, out var rayOrigin, out var rayDir))
         {
             (_handleGrabCtrlYaw, _handleGrabCtrlPitch) = ControllerYawPitch(rayDir);
-            var (_, up0, back0) = BasisFromEuler(_settings.Yaw, _settings.Pitch, _settings.Roll);
+            var (right0, up0, back0) = BasisFromEuler(_settings.Yaw, _settings.Pitch, _settings.Roll);
             _handleStartBack = back0;
+            _handleStartRight = right0;
+            _handleStartUp = up0;
+            _handleGrabDistance = Math.Max(0.1,
+                (_handleStartCenter + _handleGrabControllerPos * -1).Length);
             var handleCenter = _handleStartCenter + HandleOffsetFromCenter(up0);
             if (RayPlaneHit(rayOrigin, rayDir, _handleStartCenter, back0, out var hit))
                 _handleGrabOffset = handleCenter + hit * -1;
@@ -850,20 +857,18 @@ internal sealed partial class MainForm
         _settings.Yaw = _handleStartYaw + WrapDegrees(ctrlYaw - _handleGrabCtrlYaw);
         _settings.Pitch = Math.Clamp(
             _handleStartPitch + (ctrlPitch - _handleGrabCtrlPitch), -89, 89);
-        var (_, up, _) = BasisFromEuler(_settings.Yaw, _settings.Pitch, _settings.Roll);
-        // Drag plane keeps the grab-time orientation: with a plane that
-        // yaws/pitches along, swinging the controller sideways changed
-        // the ray intersection height and the overlay sank as it moved
-        // away from center.
+        // Move purely by pointing-angle change along the grab-time
+        // right/up axes: sideways swing moves sideways only, vertical
+        // swing moves vertically only, push/pull moves in depth only.
         double depthShift = Dot(origin + _handleGrabControllerPos * -1, _handleStartBack);
-        var planePoint = _handleStartCenter + _handleStartBack * depthShift;
-        if (!RayPlaneHit(origin, direction, planePoint, _handleStartBack, out var hit)) return;
-        var center = hit + _handleGrabOffset + HandleOffsetFromCenter(up) * -1;
-        // Enforce depth: the center's depth along the grab-time axis is
-        // exactly the push/pull amount, so rotating (pitch/yaw) while
-        // moving sideways can never move the screen nearer or farther.
-        double centerDepth = Dot(center + _handleStartCenter * -1, _handleStartBack);
-        center += _handleStartBack * (depthShift - centerDepth);
+        double dx = -Math.Tan(DegToRad(WrapDegrees(ctrlYaw - _handleGrabCtrlYaw)))
+                    * _handleGrabDistance;
+        double dy = Math.Tan(DegToRad(ctrlPitch - _handleGrabCtrlPitch))
+                    * _handleGrabDistance;
+        var center = _handleStartCenter
+                   + _handleStartRight * dx
+                   + _handleStartUp * dy
+                   + _handleStartBack * depthShift;
         if (Math.Abs(center.X - _settings.PosX) < 0.001 &&
             Math.Abs(center.Y - _settings.PosY) < 0.001 &&
             Math.Abs(center.Z - _settings.PosZ) < 0.001 &&
