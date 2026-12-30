@@ -188,18 +188,18 @@ internal sealed partial class MainForm
         bool bothGrips = leftGrip && rightGrip;
         if (bothGrips && !_bothGripActionsWereDown)
         {
-            Log("both grips (action) -> toggle panel");
-            ToggleVrPanel();
+            Log("both grips (action) -> toggle settings UI");
+            ToggleSettingsUi();
         }
         _bothGripActionsWereDown = bothGrips;
 
-        if (!_panelVisible || _panelHandle == OpenVR.k_ulOverlayHandleInvalid)
+        if (!_settingsUiVisible || _handle == OpenVR.k_ulOverlayHandleInvalid)
         {
             if (_actionDown)
             {
                 _actionDown = false;
                 if (!_mouseDown)
-                    HandlePointer(_pointerPx, down: false, up: true, held: false);
+                    HandlePointer(_pointerPx, down: false, up: true, held: false, fromGreen: true);
             }
             return;
         }
@@ -230,7 +230,7 @@ internal sealed partial class MainForm
                 eOrigin = ETrackingUniverseOrigin.TrackingUniverseStanding
             };
             var results = new VROverlayIntersectionResults_t();
-            if (!OpenVR.Overlay.ComputeOverlayIntersection(_panelHandle, ref prm, ref results))
+            if (!OpenVR.Overlay.ComputeOverlayIntersection(_handle, ref prm, ref results))
                 continue;
             if (results.fDistance >= bestDistance) continue;
 
@@ -249,7 +249,7 @@ internal sealed partial class MainForm
             bool anyTrigger = ReadDigitalAction(_triggerActionHandle, _leftHandHandle)
                            || ReadDigitalAction(_triggerActionHandle, _rightHandHandle);
             if (_actionDown && !anyTrigger && !_mouseDown)
-                HandlePointer(_pointerPx, down: false, up: true, held: false);
+                HandlePointer(_pointerPx, down: false, up: true, held: false, fromGreen: true);
             _actionDown = anyTrigger;
             return; // mouse events (if any) own the pointer
         }
@@ -263,6 +263,7 @@ internal sealed partial class MainForm
         HandlePointer(bestPoint ?? _pointerPx,
             down: downEdge && !_mouseDown,
             up: upEdge && !_mouseDown,
-            held: triggerDown || _mouseDown);
+            held: triggerDown || _mouseDown,
+            fromGreen: true);
     }
 }

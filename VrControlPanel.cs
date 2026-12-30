@@ -5,24 +5,25 @@ using Valve.VR;
 namespace RealOverlay;
 
 /// <summary>
-/// In-headset control panel. The same UI texture is shown on a world-locked
-/// overlay (operated by pointing a controller at it and pulling the trigger)
-/// and on a SteamVR dashboard overlay (operated with the dashboard laser).
+/// Settings UI drawn inside the green-screen overlay itself. Both grips
+/// (or Ctrl+Alt+C) toggle it: while shown, the green screen gets a border
+/// frame, takes laser mouse input, and dragging the border resizes it.
+/// The same UI is also available on the SteamVR dashboard overlay.
 /// </summary>
 internal sealed partial class MainForm
 {
-    private const string PanelKey = "erish.realoverlay.control";
     private const string DashboardKey = "erish.realoverlay.dashboard";
     private const int PanelTexW = 1024;
     private const int PanelTexH = 680;
+    private const float BorderZone = 30f; // panel-coordinate px grabbable as frame
 
     private readonly System.Windows.Forms.Timer _vrTimer = new() { Interval = 33 };
 
-    private ulong _panelHandle = OpenVR.k_ulOverlayHandleInvalid;
     private ulong _dashboardHandle = OpenVR.k_ulOverlayHandleInvalid;
     private ulong _thumbnailHandle = OpenVR.k_ulOverlayHandleInvalid;
-    private bool _panelVisible;
+    private bool _settingsUiVisible;
     private bool _vrTimerWired;
+    private int _greenTexH = PanelTexH;
 
     private PointF? _pointerPx;
     private string? _hoverId;
@@ -30,12 +31,21 @@ internal sealed partial class MainForm
     private string? _heldButtonId;
     private DateTime _heldSince;
     private DateTime _lastRepeat;
-    private string _lastPanelSignature = "";
+    private string _lastUiSignature = "";
     private string? _lastThumbSignature;
     private DateTime _lastMouseEventAt = DateTime.MinValue;
-    private DateTime _lastPanelUploadAt = DateTime.MinValue;
-    private bool _panelRedrawPending;
+    private DateTime _lastUiUploadAt = DateTime.MinValue;
+    private bool _uiRedrawPending;
     private bool _dashboardWasVisible;
+    private bool _greenTextureDirty;
+    private int _rawUploadCount;
+
+    // border-drag resize state
+    private bool _resizing;
+    private bool _resizeLeft, _resizeRight, _resizeTop, _resizeBottom;
+    private PointF _resizeStartPoint;
+    private double _resizeStartWidth, _resizeStartHeight;
+    private Vec3 _resizeStartCenter;
 
     private sealed record PanelElement(string Id, RectangleF Rect, string Label, bool IsSlider = false);
 
@@ -63,10 +73,9 @@ internal sealed partial class MainForm
             list.Add(new PanelElement(row2[i],
                 new RectangleF(40 + i * 137, 488, 128, 56), row2Labels[i]));
 
-        list.Add(new PanelElement("panel-front", new RectangleF(40, 560, 300, 56), "パネルを正面へ"));
-        list.Add(new PanelElement("upright", new RectangleF(362, 560, 300, 56),
+        list.Add(new PanelElement("upright", new RectangleF(40, 560, 462, 56),
             _settings.Upright ? "垂直配置: ON" : "垂直配置: OFF"));
-        list.Add(new PanelElement("panel-close", new RectangleF(684, 560, 300, 56), "パネルを閉じる"));
+        list.Add(new PanelElement("panel-close", new RectangleF(522, 560, 462, 56), "設定を閉じる"));
         return list;
     }
 
@@ -78,9 +87,9 @@ internal sealed partial class MainForm
         _ => (10, 100, _settings.AlphaPercent, $"不透明度 {_settings.AlphaPercent:F0} %"),
     };
 
-    // ---------- creation / placement ----------
+    // ---------- creation / settings-UI visibility ----------
 
-    private void CreateVrPanel()
+    private void CreateDashboardOverlayUi()
     {
         if (!_vrTimerWired)
         {
@@ -88,30 +97,7 @@ internal sealed partial class MainForm
             _vrTimerWired = true;
         }
 
-        var err = OpenVR.Overlay.CreateOverlay(PanelKey, "RealOverlay Control", ref _panelHandle);
-        Log($"CreateOverlay(panel) -> {err} handle={_panelHandle}");
-        if (err == EVROverlayError.None)
-        {
-            OpenVR.Overlay.SetOverlayFlag(_panelHandle, VROverlayFlags.NoDashboardTab, true);
-            // SteamVR owns the controller laser for overlays: legacy
-            // GetControllerState returns no buttons to overlay apps, so the
-            // panel must take simulated mouse events instead. The interactive
-            // flag keeps the laser on while the panel is visible even when the
-            // dashboard is closed, and the mouse scale defines the panel's
-            // laser/intersection height (default 1x1 would make it square).
-            Log($"SetOverlayInputMethod(panel) -> {OpenVR.Overlay.SetOverlayInputMethod(_panelHandle, VROverlayInputMethod.Mouse)}");
-            var panelScale = new HmdVector2_t { v0 = PanelTexW, v1 = PanelTexH };
-            Log($"SetOverlayMouseScale(panel) -> {OpenVR.Overlay.SetOverlayMouseScale(_panelHandle, ref panelScale)}");
-            Log($"SetOverlayFlag(panel, interactive) -> {OpenVR.Overlay.SetOverlayFlag(_panelHandle, VROverlayFlags.MakeOverlaysInteractiveIfVisible, true)}");
-            OpenVR.Overlay.SetOverlayWidthInMeters(_panelHandle, 0.55f);
-            OpenVR.Overlay.SetOverlaySortOrder(_panelHandle, 200);
-        }
-        else
-        {
-            _panelHandle = OpenVR.k_ulOverlayHandleInvalid;
-        }
-
-        err = OpenVR.Overlay.CreateDashboardOverlay(DashboardKey, "RealOverlay",
+        var err = OpenVR.Overlay.CreateDashboardOverlay(DashboardKey, "RealOverlay",
             ref _dashboardHandle, ref _thumbnailHandle);
         Log($"CreateDashboardOverlay -> {err} handle={_dashboardHandle} thumb={_thumbnailHandle}");
         if (err == EVROverlayError.None)
@@ -127,106 +113,78 @@ internal sealed partial class MainForm
             _thumbnailHandle = OpenVR.k_ulOverlayHandleInvalid;
         }
 
-        _lastPanelSignature = "";
-        RedrawPanel(force: true);
-
-        if (_settings.PanelVisible && _panelHandle != OpenVR.k_ulOverlayHandleInvalid)
-            PlacePanelInFront();
+        _lastUiSignature = "";
+        RedrawUi(force: true);
         UpdatePanelButton();
     }
 
-    private void DestroyVrPanel()
+    private void DestroyDashboardOverlayUi()
     {
-        foreach (var handle in new[] { _panelHandle, _dashboardHandle })
+        if (_dashboardHandle != OpenVR.k_ulOverlayHandleInvalid)
         {
-            if (handle == OpenVR.k_ulOverlayHandleInvalid) continue;
-            try { OpenVR.Overlay.DestroyOverlay(handle); } catch { /* SteamVR may be gone */ }
+            try { OpenVR.Overlay.DestroyOverlay(_dashboardHandle); } catch { /* SteamVR may be gone */ }
         }
-        _panelHandle = _dashboardHandle = _thumbnailHandle = OpenVR.k_ulOverlayHandleInvalid;
-        _panelVisible = false;
+        _dashboardHandle = _thumbnailHandle = OpenVR.k_ulOverlayHandleInvalid;
+        _settingsUiVisible = false;
         _pointerPx = null;
         _hoverId = null;
         _dragSliderId = null;
         _heldButtonId = null;
+        _resizing = false;
         UpdatePanelButton();
     }
 
     private void UpdatePanelButton() =>
-        _panelButton.Text = _panelVisible ? "VRパネル非表示" : "VRパネル表示";
+        _panelButton.Text = _settingsUiVisible ? "VR設定UI非表示" : "VR設定UI表示";
 
-    private void ToggleVrPanel()
+    private void ToggleSettingsUi()
     {
         if (!_connected)
         {
             Connect();
             if (!_connected) return;
         }
-        if (_panelVisible)
-        {
-            HideVrPanel();
-        }
-        else
-        {
-            PlacePanelInFront();
-        }
+        SetSettingsUi(!_settingsUiVisible);
     }
 
-    private void HideVrPanel()
+    /// <summary>
+    /// Shows/hides the settings UI inside the green screen. While shown the
+    /// overlay takes laser input (mouse events + interactive flag); while
+    /// hidden it is a plain chroma-key surface that does not steal the laser.
+    /// </summary>
+    private void SetSettingsUi(bool visible)
     {
-        if (_panelHandle != OpenVR.k_ulOverlayHandleInvalid)
-            OpenVR.Overlay.HideOverlay(_panelHandle);
-        _panelVisible = false;
-        _settings.PanelVisible = false;
-        _pointerPx = null;
-        _hoverId = null;
-        SaveSettings();
-        UpdatePanelButton();
-    }
-
-    /// <summary>Places the control panel in front of the HMD, slightly below eye level, world-locked.</summary>
-    private void PlacePanelInFront()
-    {
-        if (_panelHandle == OpenVR.k_ulOverlayHandleInvalid) return;
-
-        var poses = new TrackedDevicePose_t[OpenVR.k_unMaxTrackedDeviceCount];
-        OpenVR.System.GetDeviceToAbsoluteTrackingPose(
-            ETrackingUniverseOrigin.TrackingUniverseStanding, 0f, poses);
-        var hmd = poses[OpenVR.k_unTrackedDeviceIndex_Hmd];
-
-        Vec3 center;
-        double yawDeg;
-        if (hmd.bPoseIsValid)
+        if (!_connected) return;
+        if (visible)
         {
-            var m = hmd.mDeviceToAbsoluteTracking;
-            var back = new Vec3(m.m2, m.m6, m.m10).Normalized();
-            var forwardH = new Vec3(-back.X, 0, -back.Z);
-            if (forwardH.Length < 1e-4) forwardH = new Vec3(0, 0, -1);
-            forwardH = forwardH.Normalized();
-            var hmdPos = new Vec3(m.m3, m.m7, m.m11);
-            center = hmdPos + forwardH * 0.7 + new Vec3(0, -0.18, 0);
-            yawDeg = RadToDeg(Math.Atan2(-forwardH.X, -forwardH.Z));
-        }
-        else
-        {
-            center = new Vec3(0, 1.3, -0.7);
-            yawDeg = 0;
+            if (!_settings.Placed)
+            {
+                PlaceInFront(show: false);
+                if (!_settings.Placed) return;
+            }
+            if (!_visible) SetVisible(true);
+            if (!_visible) return;
         }
 
-        var (right, up, backVec) = BasisFromEuler(yawDeg, -18, 0);
-        var matrix = new HmdMatrix34_t
+        _settingsUiVisible = visible;
+        _settings.PanelVisible = visible;
+        if (!visible)
         {
-            m0 = (float)right.X, m1 = (float)up.X, m2 = (float)backVec.X, m3 = (float)center.X,
-            m4 = (float)right.Y, m5 = (float)up.Y, m6 = (float)backVec.Y, m7 = (float)center.Y,
-            m8 = (float)right.Z, m9 = (float)up.Z, m10 = (float)backVec.Z, m11 = (float)center.Z
-        };
-        OpenVR.Overlay.SetOverlayTransformAbsolute(
-            _panelHandle, ETrackingUniverseOrigin.TrackingUniverseStanding, ref matrix);
-        OpenVR.Overlay.ShowOverlay(_panelHandle);
-        _panelVisible = true;
-        _settings.PanelVisible = true;
+            _pointerPx = null;
+            _hoverId = null;
+            _resizing = false;
+        }
+
+        // SteamVR owns the controller laser for overlays: legacy
+        // GetControllerState returns no buttons, so the surface takes
+        // simulated mouse events. The interactive flag keeps the laser on
+        // while the UI is shown even when the dashboard is closed.
+        Log($"SetOverlayInputMethod(green) -> {OpenVR.Overlay.SetOverlayInputMethod(_handle, visible ? VROverlayInputMethod.Mouse : VROverlayInputMethod.None)}");
+        Log($"SetOverlayFlag(green, interactive={visible}) -> {OpenVR.Overlay.SetOverlayFlag(_handle, VROverlayFlags.MakeOverlaysInteractiveIfVisible, visible)}");
+
         SaveSettings();
         UpdatePanelButton();
-        RedrawPanel(force: true);
+        RedrawUi(force: true);
     }
 
     // ---------- drawing ----------
@@ -247,101 +205,158 @@ internal sealed partial class MainForm
         }
     }
 
-    private void RedrawPanel(bool force = false)
+    /// <summary>
+    /// Redraws the green-screen texture (key color, plus settings UI and
+    /// border frame while shown) and the dashboard copy. SetOverlayRaw
+    /// blinks per write and SteamVR stops accepting it after roughly 200
+    /// calls per process, so identical states are skipped, redraws are
+    /// throttled, and drags defer the upload until release.
+    /// </summary>
+    private void RedrawUi(bool force = false, bool deferUpload = false)
     {
         if (!_connected) return;
-        string signature = string.Join("|",
-            _visible, _settings.Circle, _settings.Upright,
-            _settings.Width.ToString("F2"), _settings.Height.ToString("F2"),
-            _settings.Distance.ToString("F2"), _settings.AlphaPercent.ToString("F0"),
-            _settings.ColorArgb, _hoverId ?? "", _heldButtonId ?? "");
-        if (!force && signature == _lastPanelSignature) return;
-        if (!force && (DateTime.Now - _lastPanelUploadAt).TotalMilliseconds < 120)
+        OpenVR.Overlay.SetOverlayWidthInMeters(_handle, (float)_settings.Width);
+        if (deferUpload)
         {
-            _panelRedrawPending = true;
+            _greenTextureDirty = true;
             return;
         }
-        _panelRedrawPending = false;
-        _lastPanelUploadAt = DateTime.Now;
-        _lastPanelSignature = signature;
 
-        using var bitmap = new Bitmap(PanelTexW, PanelTexH, PixelFormat.Format32bppArgb);
-        using (var g = Graphics.FromImage(bitmap))
+        _greenTexH = Math.Clamp(
+            (int)Math.Round(PanelTexW * _settings.Height / _settings.Width), 256, 1024);
+        string signature = string.Join("|",
+            _settingsUiVisible, _visible, _settings.Circle, _settings.Upright,
+            _settings.Width.ToString("F2"), _settings.Height.ToString("F2"),
+            _settings.Distance.ToString("F2"), _settings.AlphaPercent.ToString("F0"),
+            _settings.ColorArgb, _greenTexH, _hoverId ?? "", _heldButtonId ?? "");
+        if (!force && signature == _lastUiSignature) return;
+        if (!force && (DateTime.Now - _lastUiUploadAt).TotalMilliseconds < 120)
         {
-            g.SmoothingMode = System.Drawing.Drawing2D.SmoothingMode.AntiAlias;
-            g.Clear(Color.FromArgb(255, 26, 32, 44));
+            _uiRedrawPending = true;
+            return;
+        }
+        _uiRedrawPending = false;
+        _lastUiUploadAt = DateTime.Now;
+        _lastUiSignature = signature;
+        _greenTextureDirty = false;
 
-            using var titleFont = new Font("Yu Gothic UI", 34, FontStyle.Bold);
-            using var font = new Font("Yu Gothic UI", 25, FontStyle.Bold);
-            using var smallFont = new Font("Yu Gothic UI", 21);
-            using var white = new SolidBrush(Color.White);
-            using var gray = new SolidBrush(Color.FromArgb(180, 195, 215));
-            var centerFormat = new StringFormat
+        // Green screen: key color shape, with the settings UI inside it.
+        using (var bitmap = new Bitmap(PanelTexW, _greenTexH, PixelFormat.Format32bppArgb))
+        {
+            using (var g = Graphics.FromImage(bitmap))
             {
-                Alignment = StringAlignment.Center,
-                LineAlignment = StringAlignment.Center
-            };
-
-            g.DrawString("RealOverlay", titleFont, white, 40, 18);
-            g.DrawString("コントローラーを向けてトリガー", smallFont, gray, 560, 30);
-
-            foreach (var el in PanelElements())
-            {
-                bool hover = el.Id == _hoverId;
-                if (el.IsSlider)
-                {
-                    var (min, max, value, text) = SliderInfo(el.Id);
-                    g.DrawString(text, font, white, 40, el.Rect.Y + 4);
-                    var track = new RectangleF(el.Rect.X, el.Rect.Y + 14, el.Rect.Width, 16);
-                    using var trackBrush = new SolidBrush(Color.FromArgb(255, 52, 64, 84));
-                    g.FillRectangle(trackBrush, track);
-                    float ratio = (float)((value - min) / (max - min));
-                    using var fillBrush = new SolidBrush(Color.FromArgb(255, 0, 200, 120));
-                    g.FillRectangle(fillBrush, track.X, track.Y, track.Width * ratio, track.Height);
-                    float knobX = track.X + track.Width * ratio;
-                    using var knobBrush = new SolidBrush(hover ? Color.Cyan : Color.White);
-                    g.FillEllipse(knobBrush, knobX - 14, el.Rect.Y + 8, 28, 28);
-                }
+                g.SmoothingMode = System.Drawing.Drawing2D.SmoothingMode.AntiAlias;
+                g.Clear(Color.Transparent);
+                using var keyBrush = new SolidBrush(Color.FromArgb(_settings.ColorArgb));
+                if (_settings.Circle)
+                    g.FillEllipse(keyBrush, 0, 0, PanelTexW, _greenTexH);
                 else
+                    g.FillRectangle(keyBrush, 0, 0, PanelTexW, _greenTexH);
+
+                if (_settingsUiVisible)
                 {
-                    using var bg = new SolidBrush(hover
-                        ? Color.FromArgb(255, 61, 90, 128)
-                        : Color.FromArgb(255, 46, 58, 77));
-                    g.FillRectangle(bg, el.Rect);
-                    if (el.Id.StartsWith("color:"))
-                    {
-                        var c = el.Id switch
-                        {
-                            "color:green" => Color.FromArgb(0, 255, 0),
-                            "color:blue" => Color.FromArgb(0, 0, 255),
-                            _ => Color.FromArgb(255, 0, 255)
-                        };
-                        using var swatch = new SolidBrush(c);
-                        g.FillRectangle(swatch, el.Rect.X + 10, el.Rect.Y + 10, 26, el.Rect.Height - 20);
-                    }
-                    g.DrawString(el.Label, font, white, el.Rect, centerFormat);
+                    var state = g.Save();
+                    g.ScaleTransform(1f, (float)_greenTexH / PanelTexH);
+                    using (var backing = new SolidBrush(Color.FromArgb(175, 26, 32, 44)))
+                        g.FillRectangle(backing, 0, 0, PanelTexW, PanelTexH);
+                    DrawUiElements(g);
+                    g.Restore(state);
+
+                    // Border frame around the green screen (draggable).
+                    using var framePen = new Pen(Color.Cyan, 10);
+                    if (_settings.Circle)
+                        g.DrawEllipse(framePen, 5, 5, PanelTexW - 10, _greenTexH - 10);
+                    else
+                        g.DrawRectangle(framePen, 5, 5, PanelTexW - 10, _greenTexH - 10);
                 }
             }
-
-            g.DrawString("閉じた後はダッシュボードの RealOverlay から再表示　移動・回転は長押しで連続",
-                smallFont, gray, 40, 632);
-
+            var rgba = BitmapToRgba(bitmap);
+            UploadRaw(_handle, rgba, PanelTexW, _greenTexH);
+            var scale = new HmdVector2_t { v0 = PanelTexW, v1 = _greenTexH };
+            OpenVR.Overlay.SetOverlayMouseScale(_handle, ref scale);
         }
 
-        var rgba = BitmapToRgba(bitmap);
-        if (_panelVisible && _panelHandle != OpenVR.k_ulOverlayHandleInvalid)
-            UploadRaw(_panelHandle, rgba, PanelTexW, PanelTexH);
-        if (_dashboardHandle != OpenVR.k_ulOverlayHandleInvalid &&
-            OpenVR.Overlay.IsDashboardVisible())
-            UploadRaw(_dashboardHandle, rgba, PanelTexW, PanelTexH);
+        // Dashboard copy (plain UI on dark background).
+        bool dashboardVisible = _dashboardHandle != OpenVR.k_ulOverlayHandleInvalid &&
+                                OpenVR.Overlay.IsDashboardVisible();
         string thumbSignature = string.Join("|", _visible, _settings.Circle,
             _settings.Width.ToString("F2"), _settings.Height.ToString("F2"),
             _settings.ColorArgb);
-        if (_thumbnailHandle != OpenVR.k_ulOverlayHandleInvalid &&
-            thumbSignature != _lastThumbSignature)
+        bool thumbStale = _thumbnailHandle != OpenVR.k_ulOverlayHandleInvalid &&
+                          thumbSignature != _lastThumbSignature;
+        if (dashboardVisible || thumbStale)
         {
-            _lastThumbSignature = thumbSignature;
-            UploadRaw(_thumbnailHandle, rgba, PanelTexW, PanelTexH);
+            using var bitmap = new Bitmap(PanelTexW, PanelTexH, PixelFormat.Format32bppArgb);
+            using (var g = Graphics.FromImage(bitmap))
+            {
+                g.SmoothingMode = System.Drawing.Drawing2D.SmoothingMode.AntiAlias;
+                g.Clear(Color.FromArgb(255, 26, 32, 44));
+                DrawUiElements(g);
+            }
+            var rgba = BitmapToRgba(bitmap);
+            if (dashboardVisible)
+                UploadRaw(_dashboardHandle, rgba, PanelTexW, PanelTexH);
+            if (thumbStale)
+            {
+                _lastThumbSignature = thumbSignature;
+                UploadRaw(_thumbnailHandle, rgba, PanelTexW, PanelTexH);
+            }
+        }
+    }
+
+    private void DrawUiElements(Graphics g)
+    {
+        using var titleFont = new Font("Yu Gothic UI", 34, FontStyle.Bold);
+        using var font = new Font("Yu Gothic UI", 25, FontStyle.Bold);
+        using var smallFont = new Font("Yu Gothic UI", 21);
+        using var white = new SolidBrush(Color.White);
+        using var gray = new SolidBrush(Color.FromArgb(180, 195, 215));
+        var centerFormat = new StringFormat
+        {
+            Alignment = StringAlignment.Center,
+            LineAlignment = StringAlignment.Center
+        };
+
+        g.DrawString("RealOverlay 設定", titleFont, white, 40, 18);
+        g.DrawString("両グリップ同時押し: 設定UI表示/非表示　枠線ドラッグ: リサイズ",
+            smallFont, gray, 380, 30);
+
+        foreach (var el in PanelElements())
+        {
+            bool hover = el.Id == _hoverId;
+            if (el.IsSlider)
+            {
+                var (min, max, value, text) = SliderInfo(el.Id);
+                g.DrawString(text, font, white, 40, el.Rect.Y + 4);
+                var track = new RectangleF(el.Rect.X, el.Rect.Y + 14, el.Rect.Width, 16);
+                using var trackBrush = new SolidBrush(Color.FromArgb(255, 52, 64, 84));
+                g.FillRectangle(trackBrush, track);
+                float ratio = (float)((value - min) / (max - min));
+                using var fillBrush = new SolidBrush(Color.FromArgb(255, 0, 200, 120));
+                g.FillRectangle(fillBrush, track.X, track.Y, track.Width * ratio, track.Height);
+                float knobX = track.X + track.Width * ratio;
+                using var knobBrush = new SolidBrush(hover ? Color.Cyan : Color.White);
+                g.FillEllipse(knobBrush, knobX - 14, el.Rect.Y + 8, 28, 28);
+            }
+            else
+            {
+                using var bg = new SolidBrush(hover
+                    ? Color.FromArgb(255, 61, 90, 128)
+                    : Color.FromArgb(255, 46, 58, 77));
+                g.FillRectangle(bg, el.Rect);
+                if (el.Id.StartsWith("color:"))
+                {
+                    var c = el.Id switch
+                    {
+                        "color:green" => Color.FromArgb(0, 255, 0),
+                        "color:blue" => Color.FromArgb(0, 0, 255),
+                        _ => Color.FromArgb(255, 0, 255)
+                    };
+                    using var swatch = new SolidBrush(c);
+                    g.FillRectangle(swatch, el.Rect.X + 10, el.Rect.Y + 10, 26, el.Rect.Height - 20);
+                }
+                g.DrawString(el.Label, font, white, el.Rect, centerFormat);
+            }
         }
     }
 
@@ -382,11 +397,11 @@ internal sealed partial class MainForm
         try
         {
             bool dashboardVisible = OpenVR.Overlay.IsDashboardVisible();
-            if (dashboardVisible && !_dashboardWasVisible) RedrawPanel(force: true);
+            if (dashboardVisible && !_dashboardWasVisible) RedrawUi(force: true);
             _dashboardWasVisible = dashboardVisible;
-            if (_panelRedrawPending) RedrawPanel();
-            PollOverlayMouseEvents(_panelHandle);
-            PollOverlayMouseEvents(_dashboardHandle);
+            if (_uiRedrawPending) RedrawUi();
+            if (_settingsUiVisible) PollOverlayMouseEvents(_handle, fromGreen: true);
+            PollOverlayMouseEvents(_dashboardHandle, fromGreen: false);
             PollInputActions();
             // If the button-up event was lost (released off-panel), do not
             // leave a button stuck in the held/repeating state.
@@ -395,10 +410,10 @@ internal sealed partial class MainForm
             {
                 Log("mouse down stuck -> synthesized up");
                 _mouseDown = false;
-                HandlePointer(_pointerPx, down: false, up: true, held: false);
+                HandlePointer(_pointerPx, down: false, up: true, held: false, fromGreen: true);
             }
             if ((_mouseDown || _actionDown) && _pointerPx != null)
-                HandlePointer(_pointerPx, down: false, up: false, held: true);
+                HandlePointer(_pointerPx, down: false, up: false, held: true, fromGreen: true);
         }
         catch
         {
@@ -406,7 +421,7 @@ internal sealed partial class MainForm
         }
     }
 
-    private void PollOverlayMouseEvents(ulong handle)
+    private void PollOverlayMouseEvents(ulong handle, bool fromGreen)
     {
         if (handle == OpenVR.k_ulOverlayHandleInvalid) return;
         var vrEvent = new VREvent_t();
@@ -418,11 +433,13 @@ internal sealed partial class MainForm
                 or EVREventType.VREvent_MouseButtonDown
                 or EVREventType.VREvent_MouseButtonUp))
                 continue;
-            // Mouse event coords are GL space: bottom-left of the texture is (0,0),
-            // scaled by the overlay mouse scale. Some runtimes report 0..1 instead.
+            // Mouse event coords are GL space: bottom-left of the texture is
+            // (0,0), scaled by the overlay mouse scale. Convert to the
+            // 1024x680 panel coordinate space the UI layout uses.
+            float texH = fromGreen ? _greenTexH : PanelTexH;
             float mx = vrEvent.data.mouse.x, my = vrEvent.data.mouse.y;
-            if (mx <= 1.5f && my <= 1.5f) { mx *= PanelTexW; my *= PanelTexH; }
-            var point = new PointF(mx, PanelTexH - my);
+            if (mx <= 1.5f && my <= 1.5f) { mx *= PanelTexW; my *= texH; }
+            var point = new PointF(mx, (texH - my) / texH * PanelTexH);
             bool down = type == EVREventType.VREvent_MouseButtonDown && !_mouseDown;
             bool up = type == EVREventType.VREvent_MouseButtonUp;
             _lastMouseEventAt = DateTime.Now;
@@ -431,13 +448,14 @@ internal sealed partial class MainForm
             HandlePointer(point,
                 down: down && !_actionDown,
                 up: up && !_actionDown,
-                held: down || _mouseDown || _actionDown);
+                held: down || _mouseDown || _actionDown,
+                fromGreen: fromGreen);
             if (type == EVREventType.VREvent_MouseButtonDown) _mouseDown = true;
             if (up) _mouseDown = false;
         }
     }
 
-    private void HandlePointer(PointF? point, bool down, bool up, bool held)
+    private void HandlePointer(PointF? point, bool down, bool up, bool held, bool fromGreen)
     {
         _pointerPx = point;
         var elements = PanelElements();
@@ -446,7 +464,20 @@ internal sealed partial class MainForm
             : null;
         _hoverId = hit?.Id;
 
-        if (down && hit != null)
+        if (down && fromGreen && _settingsUiVisible && point is { } dp && IsBorderPoint(dp))
+        {
+            _resizing = true;
+            _resizeLeft = dp.X < BorderZone;
+            _resizeRight = dp.X > PanelTexW - BorderZone;
+            _resizeTop = dp.Y < BorderZone;
+            _resizeBottom = dp.Y > PanelTexH - BorderZone;
+            _resizeStartPoint = dp;
+            _resizeStartWidth = _settings.Width;
+            _resizeStartHeight = _settings.Height;
+            _resizeStartCenter = new Vec3(_settings.PosX, _settings.PosY, _settings.PosZ);
+            Log($"border resize start L={_resizeLeft} R={_resizeRight} T={_resizeTop} B={_resizeBottom}");
+        }
+        else if (down && hit != null)
         {
             if (hit.IsSlider)
             {
@@ -461,6 +492,10 @@ internal sealed partial class MainForm
                 _lastRepeat = DateTime.Now;
                 ActivateButton(hit.Id);
             }
+        }
+        else if (held && _resizing && point is { } rp)
+        {
+            ApplyBorderResize(rp);
         }
         else if (held && _dragSliderId != null && point is { } dragPoint)
         {
@@ -482,10 +517,52 @@ internal sealed partial class MainForm
         {
             _dragSliderId = null;
             _heldButtonId = null;
-            if (_greenTextureDirty) RefreshTexture();
+            if (_resizing)
+            {
+                _resizing = false;
+                Log($"border resize end {_settings.Width:F2}x{_settings.Height:F2} m");
+            }
+            if (_greenTextureDirty) RedrawUi(force: true);
             SaveSettings();
         }
-        RedrawPanel();
+        RedrawUi();
+    }
+
+    private static bool IsBorderPoint(PointF p) =>
+        p.X < BorderZone || p.X > PanelTexW - BorderZone ||
+        p.Y < BorderZone || p.Y > PanelTexH - BorderZone;
+
+    private void ApplyBorderResize(PointF point)
+    {
+        double dxM = (point.X - _resizeStartPoint.X) / PanelTexW * _resizeStartWidth;
+        double dyM = (point.Y - _resizeStartPoint.Y) / PanelTexH * _resizeStartHeight;
+
+        double width = _resizeStartWidth;
+        if (_resizeRight) width = _resizeStartWidth + dxM;
+        else if (_resizeLeft) width = _resizeStartWidth - dxM;
+        width = Math.Clamp(Math.Round(width, 2), 0.2, 4.0);
+
+        double height = _resizeStartHeight;
+        if (_resizeBottom) height = _resizeStartHeight + dyM;
+        else if (_resizeTop) height = _resizeStartHeight - dyM;
+        height = Math.Clamp(Math.Round(height, 2), 0.2, 3.0);
+
+        // Keep the opposite edge fixed by shifting the center.
+        var (right, up, _) = BasisFromEuler(_settings.Yaw, _settings.Pitch, _settings.Roll);
+        var center = _resizeStartCenter;
+        if (_resizeRight) center += right * ((width - _resizeStartWidth) / 2);
+        else if (_resizeLeft) center += right * (-(width - _resizeStartWidth) / 2);
+        if (_resizeTop) center += up * ((height - _resizeStartHeight) / 2);
+        else if (_resizeBottom) center += up * (-(height - _resizeStartHeight) / 2);
+
+        _settings.Width = width;
+        _settings.Height = height;
+        _settings.PosX = center.X;
+        _settings.PosY = center.Y;
+        _settings.PosZ = center.Z;
+        ApplyTransform();
+        RedrawUi(deferUpload: true); // physical width follows; texture on release
+        SyncDesktopControls();
     }
 
     private static bool IsRepeatable(string id) =>
@@ -500,11 +577,11 @@ internal sealed partial class MainForm
         {
             case "width":
                 _settings.Width = Math.Round(value, 2);
-                RefreshTexture(deferUpload: true);
+                RedrawUi(deferUpload: true);
                 break;
             case "height":
                 _settings.Height = Math.Round(value, 2);
-                RefreshTexture(deferUpload: true);
+                RedrawUi(deferUpload: true);
                 break;
             case "distance":
                 _settings.Distance = Math.Round(value, 2);
@@ -532,16 +609,13 @@ internal sealed partial class MainForm
                 break;
             case "shape":
                 _settings.Circle = !_settings.Circle;
-                RefreshTexture();
+                RedrawUi(force: true);
                 break;
             case "upright":
                 _settings.Upright = !_settings.Upright;
                 break;
-            case "panel-front":
-                PlacePanelInFront();
-                break;
             case "panel-close":
-                HideVrPanel();
+                SetSettingsUi(false);
                 break;
             case "color:green":
                 SetColor(Color.FromArgb(0, 255, 0));
@@ -563,7 +637,7 @@ internal sealed partial class MainForm
         }
         SyncDesktopControls();
         SaveSettings();
-        RedrawPanel(force: true);
+        RedrawUi(force: true);
     }
 
     private void Nudge(string direction)

@@ -75,7 +75,7 @@ internal sealed partial class MainForm : Form
     private readonly Panel _colorPreview = new() { Width = 44, Height = 24, BorderStyle = BorderStyle.FixedSingle };
     private readonly CheckBox _upright = new() { Text = "垂直に立てる（頭の傾きに合わせない）", AutoSize = true };
     private readonly Button _toggleButton = new() { Text = "表示する", Width = 130, Height = 34 };
-    private readonly Button _panelButton = new() { Text = "VRパネル", Width = 110, Height = 34 };
+    private readonly Button _panelButton = new() { Text = "VR設定UI表示", Width = 110, Height = 34 };
     private readonly System.Windows.Forms.Timer _eventTimer = new() { Interval = 100 };
 
     private NumericUpDown _width = null!, _height = null!, _alpha = null!;
@@ -221,7 +221,7 @@ internal sealed partial class MainForm : Form
         buttons.Controls.Add(place);
         _toggleButton.Click += (_, _) => SetVisible(!_visible);
         buttons.Controls.Add(_toggleButton);
-        _panelButton.Click += (_, _) => ToggleVrPanel();
+        _panelButton.Click += (_, _) => ToggleSettingsUi();
         buttons.Controls.Add(_panelButton);
         var reconnect = new Button { Text = "SteamVR 再接続", Width = 140, Height = 34 };
         reconnect.Click += (_, _) => { Disconnect(); Connect(); };
@@ -284,10 +284,10 @@ internal sealed partial class MainForm : Form
 
     private void WireEvents()
     {
-        _rectRadio.CheckedChanged += (_, _) => { if (!_suppress && _rectRadio.Checked) { _settings.Circle = false; RefreshTexture(); SaveSettings(); } };
-        _circleRadio.CheckedChanged += (_, _) => { if (!_suppress && _circleRadio.Checked) { _settings.Circle = true; RefreshTexture(); SaveSettings(); } };
+        _rectRadio.CheckedChanged += (_, _) => { if (!_suppress && _rectRadio.Checked) { _settings.Circle = false; RedrawUi(force: true); SaveSettings(); } };
+        _circleRadio.CheckedChanged += (_, _) => { if (!_suppress && _circleRadio.Checked) { _settings.Circle = true; RedrawUi(force: true); SaveSettings(); } };
         foreach (var n in new[] { _width, _height })
-            n.ValueChanged += (_, _) => { if (!_suppress) { ReadShape(); RefreshTexture(); SaveSettings(); } };
+            n.ValueChanged += (_, _) => { if (!_suppress) { ReadShape(); RedrawUi(force: true); SaveSettings(); } };
         _alpha.ValueChanged += (_, _) => { if (!_suppress) { ReadShape(); ApplyAlpha(); SaveSettings(); } };
         foreach (var n in new[] { _distance, _rightOffset, _upOffset })
             n.ValueChanged += (_, _) => { if (!_suppress) { ReadPlacement(); SaveSettings(); } };
@@ -331,7 +331,7 @@ internal sealed partial class MainForm : Form
     {
         _settings.ColorArgb = Color.FromArgb(255, color.R, color.G, color.B).ToArgb();
         _colorPreview.BackColor = Color.FromArgb(_settings.ColorArgb);
-        RefreshTexture();
+        RedrawUi(force: true);
         SaveSettings();
     }
 
@@ -366,12 +366,10 @@ internal sealed partial class MainForm : Form
 
             _connected = true;
             OpenVR.Overlay.SetOverlayFlag(_handle, VROverlayFlags.NoDashboardTab, true);
-            OpenVR.Overlay.SetOverlayFlag(_handle, VROverlayFlags.HideLaserIntersection, true);
             OpenVR.Overlay.SetOverlaySortOrder(_handle, 100);
-            RefreshTexture();
             ApplyAlpha();
             InitInputActions();
-            CreateVrPanel();
+            CreateDashboardOverlayUi();
             if (_settings.Placed)
             {
                 ApplyTransform();
@@ -381,6 +379,10 @@ internal sealed partial class MainForm : Form
             {
                 SetStatus("SteamVR 接続済み。HMD を正面に向けて「正面に配置」を押してください。");
             }
+            if (_settings.PanelVisible)
+                SetSettingsUi(true);
+            else
+                RedrawUi(force: true);
         }
         catch (DllNotFoundException)
         {
@@ -395,7 +397,7 @@ internal sealed partial class MainForm : Form
     private void Disconnect()
     {
         if (!_connected) return;
-        DestroyVrPanel();
+        DestroyDashboardOverlayUi();
         try
         {
             if (_handle != OpenVR.k_ulOverlayHandleInvalid)
@@ -433,76 +435,6 @@ internal sealed partial class MainForm : Form
     }
 
     /// <summary>Uploads a solid-color square, or an ellipse with transparent corners, as the overlay texture.</summary>
-    private string? _lastGreenTexKey;
-    private bool _greenTextureDirty;
-    private int _rawUploadCount;
-
-    // SetOverlayRaw blinks on every write and SteamVR stops accepting it
-    // after roughly 200 calls per process, so uploads must be rare:
-    // identical textures are skipped and slider drags defer to release.
-    private void RefreshTexture(bool deferUpload = false)
-    {
-        if (!_connected) return;
-
-        const int texWidth = 1024;
-        int texHeight = Math.Clamp((int)Math.Round(texWidth * _settings.Height / _settings.Width), 16, 4096);
-        string key = $"{_settings.ColorArgb}|{_settings.Circle}|{texHeight}";
-        OpenVR.Overlay.SetOverlayWidthInMeters(_handle, (float)_settings.Width);
-        if (key == _lastGreenTexKey)
-        {
-            _greenTextureDirty = false;
-            return;
-        }
-        if (deferUpload)
-        {
-            _greenTextureDirty = true;
-            return;
-        }
-        var pixels = new byte[texWidth * texHeight * 4];
-        var color = Color.FromArgb(_settings.ColorArgb);
-
-        for (int y = 0; y < texHeight; y++)
-        {
-            double ny = (y + 0.5) / texHeight * 2.0 - 1.0;
-            for (int x = 0; x < texWidth; x++)
-            {
-                bool inside = true;
-                if (_settings.Circle)
-                {
-                    double nx = (x + 0.5) / texWidth * 2.0 - 1.0;
-                    inside = nx * nx + ny * ny <= 1.0; // hard edge: no semi-transparent fringe for chroma key
-                }
-                int i = (y * texWidth + x) * 4;
-                pixels[i + 0] = color.R;
-                pixels[i + 1] = color.G;
-                pixels[i + 2] = color.B;
-                pixels[i + 3] = inside ? (byte)255 : (byte)0;
-            }
-        }
-
-        var pinned = GCHandle.Alloc(pixels, GCHandleType.Pinned);
-        try
-        {
-            var err = OpenVR.Overlay.SetOverlayRaw(_handle, pinned.AddrOfPinnedObject(),
-                (uint)texWidth, (uint)texHeight, 4);
-            _rawUploadCount++;
-            if (err != EVROverlayError.None)
-            {
-                Log($"SetOverlayRaw(green {texWidth}x{texHeight}) -> {err} (upload #{_rawUploadCount})");
-                SetStatus($"テクスチャ設定エラー: {OpenVR.Overlay.GetOverlayErrorNameFromEnum(err)}");
-            }
-            else
-            {
-                _lastGreenTexKey = key;
-                _greenTextureDirty = false;
-            }
-        }
-        finally
-        {
-            pinned.Free();
-        }
-    }
-
     private void ApplyAlpha()
     {
         if (_connected)
@@ -642,6 +574,8 @@ internal sealed partial class MainForm : Form
         }
         _visible = visible;
         _toggleButton.Text = visible ? "非表示にする" : "表示する";
+        if (!visible && _settingsUiVisible)
+            SetSettingsUi(false);
     }
 
     protected override void WndProc(ref Message msg)
@@ -651,7 +585,7 @@ internal sealed partial class MainForm : Form
         {
             if (msg.WParam.ToInt32() == HotkeyToggle) SetVisible(!_visible);
             else if (msg.WParam.ToInt32() == HotkeyPlace) PlaceInFront(show: true);
-            else if (msg.WParam.ToInt32() == HotkeyPanel) ToggleVrPanel();
+            else if (msg.WParam.ToInt32() == HotkeyPanel) ToggleSettingsUi();
         }
         base.WndProc(ref msg);
     }
