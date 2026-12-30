@@ -73,6 +73,8 @@ internal sealed partial class MainForm
     private Vec3 _handleStartCenter;
     private PointF _handleStartPoint;
     private Vec3 _handleGrabOffset;
+    private Vec3 _grabPointerDir = new(0, 0, -1);
+    private (double X, double Y, double Z, double W) _grabQuat = (0, 0, 0, 1);
     private Vec3 _handleStartBack = new(0, 0, 1);
     private Vec3 _handleStartRight = new(1, 0, 0);
     private Vec3 _handleStartUp = new(0, 1, 0);
@@ -795,8 +797,19 @@ internal sealed partial class MainForm
             _handleStartUp = up0;
             _handleGrabDistance = Math.Max(0.1,
                 (_handleStartCenter + _handleGrabControllerPos * -1).Length);
+            // Calibrate the pointer ray from the actual grab point:
+            // the device -Z axis is not the laser direction (left hand
+            // hit y=2.78 for a handle at y=1.10 in the log), so derive
+            // the direction from controller origin to the grabbed point
+            // and rotate it by the controller's rotation delta.
+            var pointerWorld = _handleStartCenter
+                + right0 * ((point.X / PanelTexW - 0.5) * _settings.Width)
+                + up0 * ((0.5 - point.Y / PanelTexH) * _settings.Height);
+            _grabPointerDir = (pointerWorld + rayOrigin * -1).Normalized();
+            if (TryGetControllerQuat(_handleControllerIndex, out var gq))
+                _grabQuat = gq;
             var handleCenter = _handleStartCenter + HandleOffsetFromCenter(up0);
-            if (RayPlaneHit(rayOrigin, rayDir, _handleStartCenter, back0, out var hit))
+            if (RayPlaneHit(rayOrigin, _grabPointerDir, _handleStartCenter, back0, out var hit))
             {
                 _handleGrabOffset = handleCenter + hit * -1;
                 Log($"handle grab point=({point.X:F0},{point.Y:F0}) " +
@@ -839,6 +852,55 @@ internal sealed partial class MainForm
         origin = new Vec3(m.m3, m.m7, m.m11);
         direction = new Vec3(-m.m2, -m.m6, -m.m10).Normalized();
         return true;
+    }
+
+    private bool TryGetControllerQuat(uint index,
+        out (double X, double Y, double Z, double W) quat)
+    {
+        quat = (0, 0, 0, 1);
+        if (index >= OpenVR.k_unMaxTrackedDeviceCount) return false;
+        var poses = new TrackedDevicePose_t[OpenVR.k_unMaxTrackedDeviceCount];
+        OpenVR.System.GetDeviceToAbsoluteTrackingPose(
+            ETrackingUniverseOrigin.TrackingUniverseStanding, 0f, poses);
+        if (!poses[index].bPoseIsValid) return false;
+        var m = poses[index].mDeviceToAbsoluteTracking;
+        double trace = m.m0 + m.m5 + m.m10;
+        if (trace > 0)
+        {
+            double t = Math.Sqrt(trace + 1) * 2;
+            quat = ((m.m9 - m.m6) / t, (m.m2 - m.m8) / t, (m.m4 - m.m1) / t, t / 4);
+        }
+        else if (m.m0 > m.m5 && m.m0 > m.m10)
+        {
+            double t = Math.Sqrt(1 + m.m0 - m.m5 - m.m10) * 2;
+            quat = (t / 4, (m.m1 + m.m4) / t, (m.m2 + m.m8) / t, (m.m9 - m.m6) / t);
+        }
+        else if (m.m5 > m.m10)
+        {
+            double t = Math.Sqrt(1 + m.m5 - m.m0 - m.m10) * 2;
+            quat = ((m.m1 + m.m4) / t, t / 4, (m.m6 + m.m9) / t, (m.m2 - m.m8) / t);
+        }
+        else
+        {
+            double t = Math.Sqrt(1 + m.m10 - m.m0 - m.m5) * 2;
+            quat = ((m.m2 + m.m8) / t, (m.m6 + m.m9) / t, t / 4, (m.m4 - m.m1) / t);
+        }
+        return true;
+    }
+
+    private static (double X, double Y, double Z, double W) QuatMul(
+        (double X, double Y, double Z, double W) a,
+        (double X, double Y, double Z, double W) b) => (
+        a.W * b.X + a.X * b.W + a.Y * b.Z - a.Z * b.Y,
+        a.W * b.Y - a.X * b.Z + a.Y * b.W + a.Z * b.X,
+        a.W * b.Z + a.X * b.Y - a.Y * b.X + a.Z * b.W,
+        a.W * b.W - a.X * b.X - a.Y * b.Y - a.Z * b.Z);
+
+    private static Vec3 QuatRotate(
+        (double X, double Y, double Z, double W) q, Vec3 v)
+    {
+        var u = new Vec3(q.X, q.Y, q.Z);
+        return v + Vec3.Cross(u, Vec3.Cross(u, v) + v * q.W) * 2;
     }
 
     private Vec3 HandleOffsetFromCenter(Vec3 up) =>
@@ -921,7 +983,13 @@ internal sealed partial class MainForm
         // controller's ray with the drag-start plane directly (the
         // recorded hit points stop updating once the pointer leaves
         // the panel bounds, which froze left-hand drags).
-        if (RayPlaneHit(origin, direction, _handleStartCenter, _handleStartBack, out var hit))
+        var pointerDir = direction;
+        if (TryGetControllerQuat(_handleControllerIndex, out var cq))
+        {
+            var delta = QuatMul(cq, (_grabQuat.X * -1, _grabQuat.Y * -1, _grabQuat.Z * -1, _grabQuat.W));
+            pointerDir = QuatRotate(delta, _grabPointerDir);
+        }
+        if (RayPlaneHit(origin, pointerDir, _handleStartCenter, _handleStartBack, out var hit))
         {
             var (_, up, _) = BasisFromEuler(_settings.Yaw, _settings.Pitch, _settings.Roll);
             var handleWorld = center + HandleOffsetFromCenter(up);
