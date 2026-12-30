@@ -9,7 +9,7 @@
     <ImplicitUsings>enable</ImplicitUsings>
     <AssemblyName>RealOverlay</AssemblyName>
     <RootNamespace>RealOverlay</RootNamespace>
-    <Version>0.4.1</Version>
+    <Version>0.4.2</Version>
     <PlatformTarget>x64</PlatformTarget>
   </PropertyGroup>
 

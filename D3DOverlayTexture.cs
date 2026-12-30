@@ -82,8 +82,19 @@ internal sealed class D3DOverlayTexture : IDisposable
                 if (_sharedHandle == IntPtr.Zero) return false;
             }
 
-            _context!.UpdateSubresource(bgra, _texture, 0, (uint)(width * 4), 0, null);
-            _context.Flush();
+            var pinned = System.Runtime.InteropServices.GCHandle.Alloc(
+                bgra, System.Runtime.InteropServices.GCHandleType.Pinned);
+            try
+            {
+                var mapped = new MappedSubresource(
+                    pinned.AddrOfPinnedObject(), (uint)(width * 4), 0);
+                _context!.UpdateSubresource(mapped, _texture, 0);
+            }
+            finally
+            {
+                pinned.Free();
+            }
+            _context!.Flush();
 
             var texture = new Texture_t
             {
