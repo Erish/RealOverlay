@@ -433,13 +433,31 @@ internal sealed partial class MainForm : Form
     }
 
     /// <summary>Uploads a solid-color square, or an ellipse with transparent corners, as the overlay texture.</summary>
-    private void RefreshTexture()
+    private string? _lastGreenTexKey;
+    private bool _greenTextureDirty;
+    private int _rawUploadCount;
+
+    // SetOverlayRaw blinks on every write and SteamVR stops accepting it
+    // after roughly 200 calls per process, so uploads must be rare:
+    // identical textures are skipped and slider drags defer to release.
+    private void RefreshTexture(bool deferUpload = false)
     {
         if (!_connected) return;
-        ReadShape();
 
         const int texWidth = 1024;
         int texHeight = Math.Clamp((int)Math.Round(texWidth * _settings.Height / _settings.Width), 16, 4096);
+        string key = $"{_settings.ColorArgb}|{_settings.Circle}|{texHeight}";
+        OpenVR.Overlay.SetOverlayWidthInMeters(_handle, (float)_settings.Width);
+        if (key == _lastGreenTexKey)
+        {
+            _greenTextureDirty = false;
+            return;
+        }
+        if (deferUpload)
+        {
+            _greenTextureDirty = true;
+            return;
+        }
         var pixels = new byte[texWidth * texHeight * 4];
         var color = Color.FromArgb(_settings.ColorArgb);
 
@@ -467,17 +485,22 @@ internal sealed partial class MainForm : Form
         {
             var err = OpenVR.Overlay.SetOverlayRaw(_handle, pinned.AddrOfPinnedObject(),
                 (uint)texWidth, (uint)texHeight, 4);
+            _rawUploadCount++;
             if (err != EVROverlayError.None)
             {
-                Log($"SetOverlayRaw(green {texWidth}x{texHeight}) -> {err}");
+                Log($"SetOverlayRaw(green {texWidth}x{texHeight}) -> {err} (upload #{_rawUploadCount})");
                 SetStatus($"テクスチャ設定エラー: {OpenVR.Overlay.GetOverlayErrorNameFromEnum(err)}");
+            }
+            else
+            {
+                _lastGreenTexKey = key;
+                _greenTextureDirty = false;
             }
         }
         finally
         {
             pinned.Free();
         }
-        OpenVR.Overlay.SetOverlayWidthInMeters(_handle, (float)_settings.Width);
     }
 
     private void ApplyAlpha()

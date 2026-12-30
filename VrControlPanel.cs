@@ -33,6 +33,9 @@ internal sealed partial class MainForm
     private string _lastPanelSignature = "";
     private string? _lastThumbSignature;
     private DateTime _lastMouseEventAt = DateTime.MinValue;
+    private DateTime _lastPanelUploadAt = DateTime.MinValue;
+    private bool _panelRedrawPending;
+    private bool _dashboardWasVisible;
 
     private sealed record PanelElement(string Id, RectangleF Rect, string Label, bool IsSlider = false);
 
@@ -228,12 +231,15 @@ internal sealed partial class MainForm
 
     // ---------- drawing ----------
 
-    private static void UploadRaw(ulong handle, byte[] rgba, int w, int h)
+    private void UploadRaw(ulong handle, byte[] rgba, int w, int h)
     {
         var pinned = GCHandle.Alloc(rgba, GCHandleType.Pinned);
         try
         {
-            OpenVR.Overlay.SetOverlayRaw(handle, pinned.AddrOfPinnedObject(), (uint)w, (uint)h, 4);
+            var err = OpenVR.Overlay.SetOverlayRaw(handle, pinned.AddrOfPinnedObject(), (uint)w, (uint)h, 4);
+            _rawUploadCount++;
+            if (err != EVROverlayError.None)
+                Log($"SetOverlayRaw(handle={handle} {w}x{h}) -> {err} (upload #{_rawUploadCount})");
         }
         finally
         {
@@ -250,6 +256,13 @@ internal sealed partial class MainForm
             _settings.Distance.ToString("F2"), _settings.AlphaPercent.ToString("F0"),
             _settings.ColorArgb, _hoverId ?? "", _heldButtonId ?? "");
         if (!force && signature == _lastPanelSignature) return;
+        if (!force && (DateTime.Now - _lastPanelUploadAt).TotalMilliseconds < 120)
+        {
+            _panelRedrawPending = true;
+            return;
+        }
+        _panelRedrawPending = false;
+        _lastPanelUploadAt = DateTime.Now;
         _lastPanelSignature = signature;
 
         using var bitmap = new Bitmap(PanelTexW, PanelTexH, PixelFormat.Format32bppArgb);
@@ -316,9 +329,10 @@ internal sealed partial class MainForm
         }
 
         var rgba = BitmapToRgba(bitmap);
-        if (_panelHandle != OpenVR.k_ulOverlayHandleInvalid)
+        if (_panelVisible && _panelHandle != OpenVR.k_ulOverlayHandleInvalid)
             UploadRaw(_panelHandle, rgba, PanelTexW, PanelTexH);
-        if (_dashboardHandle != OpenVR.k_ulOverlayHandleInvalid)
+        if (_dashboardHandle != OpenVR.k_ulOverlayHandleInvalid &&
+            OpenVR.Overlay.IsDashboardVisible())
             UploadRaw(_dashboardHandle, rgba, PanelTexW, PanelTexH);
         string thumbSignature = string.Join("|", _visible, _settings.Circle,
             _settings.Width.ToString("F2"), _settings.Height.ToString("F2"),
@@ -367,6 +381,10 @@ internal sealed partial class MainForm
         if (!_connected) return;
         try
         {
+            bool dashboardVisible = OpenVR.Overlay.IsDashboardVisible();
+            if (dashboardVisible && !_dashboardWasVisible) RedrawPanel(force: true);
+            _dashboardWasVisible = dashboardVisible;
+            if (_panelRedrawPending) RedrawPanel();
             PollOverlayMouseEvents(_panelHandle);
             PollOverlayMouseEvents(_dashboardHandle);
             PollInputActions();
@@ -464,6 +482,7 @@ internal sealed partial class MainForm
         {
             _dragSliderId = null;
             _heldButtonId = null;
+            if (_greenTextureDirty) RefreshTexture();
             SaveSettings();
         }
         RedrawPanel();
@@ -481,11 +500,11 @@ internal sealed partial class MainForm
         {
             case "width":
                 _settings.Width = Math.Round(value, 2);
-                RefreshTexture();
+                RefreshTexture(deferUpload: true);
                 break;
             case "height":
                 _settings.Height = Math.Round(value, 2);
-                RefreshTexture();
+                RefreshTexture(deferUpload: true);
                 break;
             case "distance":
                 _settings.Distance = Math.Round(value, 2);
