@@ -19,6 +19,8 @@ internal sealed class D3DOverlayTexture : IDisposable
     private static bool _deviceFailed;
 
     private ID3D11Texture2D? _texture;
+    private ID3D11Texture2D? _staging;
+    private bool _loggedFirstUpload;
     private IntPtr _sharedHandle;
     private int _width;
     private int _height;
@@ -61,6 +63,20 @@ internal sealed class D3DOverlayTexture : IDisposable
             {
                 MainForm.Log($"d3d: creating shared texture {width}x{height}");
                 _texture?.Dispose();
+                _staging?.Dispose();
+                _staging = _device!.CreateTexture2D(new Texture2DDescription
+                {
+                    Width = (uint)width,
+                    Height = (uint)height,
+                    MipLevels = 1,
+                    ArraySize = 1,
+                    Format = Format.B8G8R8A8_UNorm,
+                    SampleDescription = new SampleDescription(1, 0),
+                    Usage = ResourceUsage.Staging,
+                    BindFlags = BindFlags.None,
+                    CPUAccessFlags = CpuAccessFlags.Write,
+                    MiscFlags = ResourceOptionFlags.None
+                });
                 _texture = _device!.CreateTexture2D(new Texture2DDescription
                 {
                     Width = (uint)width,
@@ -82,19 +98,23 @@ internal sealed class D3DOverlayTexture : IDisposable
                 if (_sharedHandle == IntPtr.Zero) return false;
             }
 
-            var pinned = System.Runtime.InteropServices.GCHandle.Alloc(
-                bgra, System.Runtime.InteropServices.GCHandleType.Pinned);
+            bool trace = !_loggedFirstUpload;
+            if (trace) MainForm.Log("d3d: mapping staging texture");
+            var mapped = _context!.Map(_staging!, 0, MapMode.Write, Vortice.Direct3D11.MapFlags.None);
             try
             {
-                var mapped = new MappedSubresource(
-                    pinned.AddrOfPinnedObject(), (uint)(width * 4), 0);
-                _context!.UpdateSubresource(mapped, _texture, 0);
+                for (int y = 0; y < height; y++)
+                    System.Runtime.InteropServices.Marshal.Copy(
+                        bgra, y * width * 4,
+                        mapped.DataPointer + y * (int)mapped.RowPitch, width * 4);
             }
             finally
             {
-                pinned.Free();
+                _context.Unmap(_staging!, 0);
             }
-            _context!.Flush();
+            if (trace) MainForm.Log("d3d: copying staging to shared texture");
+            _context.CopyResource(_texture, _staging);
+            _context.Flush();
 
             var texture = new Texture_t
             {
@@ -102,7 +122,10 @@ internal sealed class D3DOverlayTexture : IDisposable
                 eType = ETextureType.DirectX,
                 eColorSpace = EColorSpace.Gamma
             };
+            if (trace) MainForm.Log("d3d: calling SetOverlayTexture");
             var err = OpenVR.Overlay.SetOverlayTexture(overlayHandle, ref texture);
+            if (trace) MainForm.Log($"d3d: SetOverlayTexture -> {err}");
+            _loggedFirstUpload = true;
             if (err != EVROverlayError.None)
                 MainForm.Log($"d3d: SetOverlayTexture -> {err}");
             return err == EVROverlayError.None;
@@ -118,6 +141,8 @@ internal sealed class D3DOverlayTexture : IDisposable
     {
         _texture?.Dispose();
         _texture = null;
+        _staging?.Dispose();
+        _staging = null;
         _sharedHandle = IntPtr.Zero;
         _width = _height = 0;
     }
