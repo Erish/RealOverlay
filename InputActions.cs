@@ -213,6 +213,8 @@ internal sealed partial class MainForm
         PointF? bestPoint = null;
         float bestDistance = float.MaxValue;
         bool triggerDown = false;
+        PointF? stickyPoint = null;
+        bool stickyTrigger = false;
 
         for (uint i = 1; i < OpenVR.k_unMaxTrackedDeviceCount; i++)
         {
@@ -232,15 +234,37 @@ internal sealed partial class MainForm
             var results = new VROverlayIntersectionResults_t();
             if (!OpenVR.Overlay.ComputeOverlayIntersection(_handle, ref prm, ref results))
                 continue;
+            var hitPoint = new PointF(results.vUVs.v0 * PanelTexW,
+                (1f - results.vUVs.v1) * CanvasPanelH - CanvasMargin);
+            var role = OpenVR.System.GetControllerRoleForTrackedDeviceIndex(i);
+            ulong hand = role == ETrackedControllerRole.LeftHand ? _leftHandHandle : _rightHandHandle;
+            bool handTrigger = ReadDigitalAction(_triggerActionHandle, hand);
+            if (i == _pointerControllerIndex)
+            {
+                stickyPoint = hitPoint;
+                stickyTrigger = handTrigger;
+            }
             if (results.fDistance >= bestDistance) continue;
 
             bestDistance = results.fDistance;
             _lastRayControllerIndex = i;
-            bestPoint = new PointF(results.vUVs.v0 * PanelTexW,
-                (1f - results.vUVs.v1) * CanvasPanelH - CanvasMargin);
-            var role = OpenVR.System.GetControllerRoleForTrackedDeviceIndex(i);
-            ulong hand = role == ETrackedControllerRole.LeftHand ? _leftHandHandle : _rightHandHandle;
-            triggerDown = ReadDigitalAction(_triggerActionHandle, hand);
+            bestPoint = hitPoint;
+            triggerDown = handTrigger;
+        }
+
+        // The controller that already owns the pointer keeps it while it
+        // still hits the panel; otherwise the nearest hit takes over.
+        // Without this, two controllers pointing at the panel alternated
+        // hover/clicks between different controls.
+        if (stickyPoint != null)
+        {
+            bestPoint = stickyPoint;
+            triggerDown = stickyTrigger;
+            _lastRayControllerIndex = _pointerControllerIndex;
+        }
+        else if (bestPoint != null)
+        {
+            _pointerControllerIndex = _lastRayControllerIndex;
         }
 
         if (bestPoint == null)
@@ -253,6 +277,15 @@ internal sealed partial class MainForm
                 HandlePointer(_pointerPx, down: false, up: true, held: false, fromGreen: true);
             _actionDown = anyTrigger;
             return; // mouse events (if any) own the pointer
+        }
+
+        // SteamVR mouse events are the primary pointer source when they
+        // are flowing; the ray path calling HandlePointer as well made
+        // hover alternate between the two point conversions.
+        if ((DateTime.Now - _lastMouseEventAt).TotalMilliseconds < 500)
+        {
+            _actionDown = triggerDown;
+            return;
         }
 
         bool downEdge = triggerDown && !_actionDown;

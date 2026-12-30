@@ -74,8 +74,6 @@ internal sealed partial class MainForm : Form
 
     private readonly Settings _settings = LoadSettings();
     private readonly Label _status = new() { AutoSize = false, Height = 42, Dock = DockStyle.Top, Padding = new Padding(4, 6, 4, 0) };
-    private readonly RadioButton _rectRadio = new() { Text = "四角", AutoSize = true };
-    private readonly RadioButton _circleRadio = new() { Text = "円形（楕円）", AutoSize = true };
     private readonly Panel _colorPreview = new() { Width = 44, Height = 24, BorderStyle = BorderStyle.FixedSingle };
     private readonly CheckBox _upright = new() { Text = "垂直に立てる（頭の傾きに合わせない）", AutoSize = true };
     private readonly Button _toggleButton = new() { Text = "表示する", Width = 130, Height = 34 };
@@ -171,12 +169,6 @@ internal sealed partial class MainForm : Form
         var group = new GroupBox { Text = "形状", Dock = DockStyle.Top, AutoSize = true, Padding = new Padding(10, 6, 10, 10) };
         var flow = new FlowLayoutPanel { Dock = DockStyle.Fill, FlowDirection = FlowDirection.TopDown, AutoSize = true, WrapContents = false };
 
-        var shapeRow = new FlowLayoutPanel { AutoSize = true, WrapContents = false };
-        shapeRow.Controls.Add(new Label { Text = "形", Width = 150, Height = 26, TextAlign = ContentAlignment.MiddleLeft });
-        shapeRow.Controls.Add(_rectRadio);
-        shapeRow.Controls.Add(_circleRadio);
-        flow.Controls.Add(shapeRow);
-
         _width = Num(0.05, 20, 0.05, 2);
         _height = Num(0.05, 20, 0.05, 2);
         _alpha = Num(5, 100, 5, 0);
@@ -264,8 +256,6 @@ internal sealed partial class MainForm : Form
     private void ApplySettingsToControls()
     {
         _suppress = true;
-        _circleRadio.Checked = _settings.Circle;
-        _rectRadio.Checked = !_settings.Circle;
         _width.Value = Clamp(_settings.Width, _width);
         _height.Value = Clamp(_settings.Height, _height);
         _alpha.Value = Clamp(_settings.AlphaPercent, _alpha);
@@ -288,8 +278,6 @@ internal sealed partial class MainForm : Form
 
     private void WireEvents()
     {
-        _rectRadio.CheckedChanged += (_, _) => { if (!_suppress && _rectRadio.Checked) { _settings.Circle = false; RedrawUi(force: true); SaveSettings(); } };
-        _circleRadio.CheckedChanged += (_, _) => { if (!_suppress && _circleRadio.Checked) { _settings.Circle = true; RedrawUi(force: true); SaveSettings(); } };
         foreach (var n in new[] { _width, _height })
             n.ValueChanged += (_, _) => { if (!_suppress) { ReadShape(); RedrawUi(force: true); SaveSettings(); } };
         _alpha.ValueChanged += (_, _) => { if (!_suppress) { ReadShape(); ApplyAlpha(); SaveSettings(); } };

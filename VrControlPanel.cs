@@ -60,6 +60,7 @@ internal sealed partial class MainForm
     // handle-drag move state (controller pose follows 1:1, incl. push/pull)
     private bool _draggingHandle;
     private uint _handleControllerIndex = OpenVR.k_unMaxTrackedDeviceCount;
+    private uint _pointerControllerIndex = OpenVR.k_unMaxTrackedDeviceCount;
     private uint _lastRayControllerIndex = OpenVR.k_unMaxTrackedDeviceCount;
     private Vec3 _handleGrabControllerPos;
     private Vec3 _handleStartCenter;
@@ -85,11 +86,10 @@ internal sealed partial class MainForm
     {
         var list = new List<PanelElement>
         {
-            new("toggle", new RectangleF(40, 84, 300, 64), _visible ? "グリーンバック: 表示中" : "グリーンバック: 非表示"),
-            new("place", new RectangleF(362, 84, 300, 64), "正面に配置"),
-            new("shape", new RectangleF(684, 84, 300, 64), _settings.Circle ? "形: 円形" : "形: 四角"),
+            new("toggle", new RectangleF(40, 84, 462, 64), _visible ? "グリーンバック: 表示中" : "グリーンバック: 非表示"),
+            new("place", new RectangleF(522, 84, 462, 64), "正面に配置"),
         };
-        string[] sliders = { "distance", "alpha" };
+        string[] sliders = { "alpha" };
         for (int i = 0; i < sliders.Length; i++)
             list.Add(new PanelElement(sliders[i], new RectangleF(220, 168 + i * 58, 600, 44), sliders[i], IsSlider: true));
 
@@ -318,10 +318,7 @@ internal sealed partial class MainForm
                 g.ScaleTransform(1f, (float)_greenTexH / CanvasPanelH);
                 g.TranslateTransform(0, CanvasMargin);
                 using var keyBrush = new SolidBrush(Color.FromArgb(_settings.ColorArgb));
-                if (_settings.Circle)
-                    g.FillEllipse(keyBrush, 0, 0, PanelTexW, PanelTexH);
-                else
-                    g.FillRectangle(keyBrush, 0, 0, PanelTexW, PanelTexH);
+                g.FillRectangle(keyBrush, 0, 0, PanelTexW, PanelTexH);
 
                 if (_settingsUiVisible)
                 {
@@ -331,10 +328,7 @@ internal sealed partial class MainForm
 
                     // Border frame around the green screen (draggable).
                     using var framePen = new Pen(Color.Cyan, 10);
-                    if (_settings.Circle)
-                        g.DrawEllipse(framePen, 5, 5, PanelTexW - 10, PanelTexH - 10);
-                    else
-                        g.DrawRectangle(framePen, 5, 5, PanelTexW - 10, PanelTexH - 10);
+                    g.DrawRectangle(framePen, 5, 5, PanelTexW - 10, PanelTexH - 10);
 
                     DrawHandle(g);
                 }
@@ -419,7 +413,7 @@ internal sealed partial class MainForm
             "・位置の微調整（XYZ / Yaw / Pitch / Roll / 垂直配置）はデスクトップGUIから",
         };
         for (int i = 0; i < help.Length; i++)
-            g.DrawString(help[i], smallFont, gray, 40, 300 + i * 32);
+            g.DrawString(help[i], smallFont, gray, 40, 260 + i * 32);
 
         foreach (var el in PanelElements())
         {
@@ -611,10 +605,17 @@ internal sealed partial class MainForm
         else if (down && fromGreen && _settingsUiVisible && point is { } dp && IsBorderPoint(dp))
         {
             _resizing = true;
-            _resizeLeft = dp.X < BorderZone;
-            _resizeRight = dp.X > PanelTexW - BorderZone;
-            _resizeTop = dp.Y < BorderZone;
-            _resizeBottom = dp.Y > PanelTexH - BorderZone;
+            // Only the nearest edge (by physical distance) resizes, so a
+            // side drag never also changes the height and vice versa.
+            double dLeft = dp.X / PanelTexW * _settings.Width;
+            double dRight = (PanelTexW - dp.X) / PanelTexW * _settings.Width;
+            double dTop = dp.Y / PanelTexH * _settings.Height;
+            double dBottom = (PanelTexH - dp.Y) / PanelTexH * _settings.Height;
+            double nearest = Math.Min(Math.Min(dLeft, dRight), Math.Min(dTop, dBottom));
+            _resizeLeft = nearest == dLeft;
+            _resizeRight = nearest == dRight;
+            _resizeTop = nearest == dTop;
+            _resizeBottom = nearest == dBottom;
             _resizeStartPoint = dp;
             _resizeStartWidth = _settings.Width;
             _resizeStartHeight = _settings.Height;
@@ -947,10 +948,6 @@ internal sealed partial class MainForm
             case "place":
                 SyncDesktopControls();
                 PlaceInFront(show: true);
-                break;
-            case "shape":
-                _settings.Circle = !_settings.Circle;
-                RedrawUi(force: true);
                 break;
             case "upright":
                 _settings.Upright = !_settings.Upright;
