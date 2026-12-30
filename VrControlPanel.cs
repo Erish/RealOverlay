@@ -92,21 +92,15 @@ internal sealed partial class MainForm
         for (int i = 0; i < sliders.Length; i++)
             list.Add(new PanelElement(sliders[i], new RectangleF(220, 168 + i * 58, 600, 44), sliders[i], IsSlider: true));
 
-        string[] nudges = { "left", "right", "up", "down", "forward", "back" };
-        string[] nudgeLabels = { "← 左", "右 →", "↑ 上", "↓ 下", "前へ", "後へ" };
-        for (int i = 0; i < nudges.Length; i++)
-            list.Add(new PanelElement("nudge:" + nudges[i],
-                new RectangleF(40 + i * 160, 416, 148, 56), nudgeLabels[i]));
+        // Position fine-tuning (nudge/Yaw/Pitch/upright) lives in the
+        // desktop GUI; the freed area shows usage help (DrawPanelContent).
+        string[] colors = { "color:green", "color:blue", "color:magenta" };
+        string[] colorLabels = { "緑", "青", "マゼンタ" };
+        for (int i = 0; i < colors.Length; i++)
+            list.Add(new PanelElement(colors[i],
+                new RectangleF(40 + i * 322, 536, 300, 56), colorLabels[i]));
 
-        string[] row2 = { "yaw-", "yaw+", "pitch-", "pitch+", "color:green", "color:blue", "color:magenta" };
-        string[] row2Labels = { "Yaw -", "Yaw +", "Pitch -", "Pitch +", "緑", "青", "マゼンタ" };
-        for (int i = 0; i < row2.Length; i++)
-            list.Add(new PanelElement(row2[i],
-                new RectangleF(40 + i * 137, 488, 128, 56), row2Labels[i]));
-
-        list.Add(new PanelElement("upright", new RectangleF(40, 560, 462, 56),
-            _settings.Upright ? "垂直配置: ON" : "垂直配置: OFF"));
-        list.Add(new PanelElement("panel-close", new RectangleF(522, 560, 462, 56), "設定を閉じる"));
+        list.Add(new PanelElement("panel-close", new RectangleF(40, 604, 944, 56), "設定を閉じる"));
         return list;
     }
 
@@ -415,6 +409,16 @@ internal sealed partial class MainForm
         g.DrawString("RealOverlay 設定", titleFont, white, 40, 18);
         g.DrawString("両グリップ: 設定UI開閉　枠線: リサイズ　上のハンドル: 移動",
             smallFont, gray, 380, 30);
+
+        string[] help =
+        {
+            "・両グリップ同時押し: 設定UIの表示 / 非表示",
+            "・上のハンドルを掴む: ポインタ位置へ移動（前後プッシュ/プルで奥行き、回転でYaw/Pitch）",
+            "・枠線をドラッグ: サイズ変更",
+            "・位置の微調整（XYZ / Yaw / Pitch / Roll / 垂直配置）はデスクトップGUIから",
+        };
+        for (int i = 0; i < help.Length; i++)
+            g.DrawString(help[i], smallFont, gray, 40, 402 + i * 32);
 
         foreach (var el in PanelElements())
         {

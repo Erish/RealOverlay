@@ -370,7 +370,9 @@ internal sealed partial class MainForm : Form
 
             _connected = true;
             OpenVR.Overlay.SetOverlayFlag(_handle, VROverlayFlags.NoDashboardTab, true);
-            OpenVR.Overlay.SetOverlaySortOrder(_handle, 100);
+            // Keep the default sort order so the green screen never draws
+            // above the SteamVR dashboard overlay.
+            OpenVR.Overlay.SetOverlaySortOrder(_handle, 0);
             ApplyAlpha();
             InitInputActions();
             CreateDashboardOverlayUi();
