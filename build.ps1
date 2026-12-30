@@ -20,6 +20,15 @@ foreach ($name in $files.Keys) {
     }
 }
 
+# A running instance locks publish\RealOverlay.exe; stop it before publishing.
+$running = Get-Process RealOverlay -ErrorAction SilentlyContinue
+if ($running) {
+    Write-Host "Stopping running RealOverlay ..."
+    $running | Stop-Process -Force
+    $running | Wait-Process -Timeout 10 -ErrorAction SilentlyContinue
+    Start-Sleep -Milliseconds 500
+}
+
 dotnet publish RealOverlay.csproj -c Release -r win-x64 --self-contained true `
     -p:PublishSingleFile=true -o publish
 if ($LASTEXITCODE -ne 0) { throw "dotnet publish failed" }
