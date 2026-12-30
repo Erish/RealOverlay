@@ -918,7 +918,7 @@ internal sealed partial class MainForm
         {
             var (_, up, _) = BasisFromEuler(_settings.Yaw, _settings.Pitch, _settings.Roll);
             var handleWorld = center + HandleOffsetFromCenter(up);
-            center += hit + handleWorld * -1;
+            center += hit + _handleGrabOffset + handleWorld * -1;
         }
         double centerDepth = Dot(center + _handleStartCenter * -1, _handleStartBack);
         center += _handleStartBack * (depthShift - centerDepth);
