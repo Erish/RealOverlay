@@ -797,7 +797,14 @@ internal sealed partial class MainForm
                 (_handleStartCenter + _handleGrabControllerPos * -1).Length);
             var handleCenter = _handleStartCenter + HandleOffsetFromCenter(up0);
             if (RayPlaneHit(rayOrigin, rayDir, _handleStartCenter, back0, out var hit))
+            {
                 _handleGrabOffset = handleCenter + hit * -1;
+                Log($"handle grab point=({point.X:F0},{point.Y:F0}) " +
+                    $"hit=({hit.X:F3},{hit.Y:F3},{hit.Z:F3}) " +
+                    $"handleCenter=({handleCenter.X:F3},{handleCenter.Y:F3},{handleCenter.Z:F3}) " +
+                    $"offset=({_handleGrabOffset.X:F3},{_handleGrabOffset.Y:F3},{_handleGrabOffset.Z:F3}) " +
+                    $"texH={_greenTexH}");
+            }
         }
         Log($"handle drag start controller={_handleControllerIndex} " +
             $"role={OpenVR.System.GetControllerRoleForTrackedDeviceIndex(_handleControllerIndex)} " +
