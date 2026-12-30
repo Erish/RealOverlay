@@ -13,7 +13,6 @@ internal sealed partial class MainForm
 {
     private const string PanelKey = "erish.realoverlay.control";
     private const string DashboardKey = "erish.realoverlay.dashboard";
-    private const string LaserKey = "erish.realoverlay.laser";
     private const int PanelTexW = 1024;
     private const int PanelTexH = 680;
 
@@ -22,7 +21,6 @@ internal sealed partial class MainForm
     private ulong _panelHandle = OpenVR.k_ulOverlayHandleInvalid;
     private ulong _dashboardHandle = OpenVR.k_ulOverlayHandleInvalid;
     private ulong _thumbnailHandle = OpenVR.k_ulOverlayHandleInvalid;
-    private ulong _laserHandle = OpenVR.k_ulOverlayHandleInvalid;
     private bool _panelVisible;
     private bool _vrTimerWired;
 
@@ -32,7 +30,6 @@ internal sealed partial class MainForm
     private string? _heldButtonId;
     private DateTime _heldSince;
     private DateTime _lastRepeat;
-    private bool _triggerWasDown;
     private bool _bothGripsWereDown;
     private string _lastPanelSignature = "";
 
@@ -93,7 +90,17 @@ internal sealed partial class MainForm
         if (err == EVROverlayError.None)
         {
             OpenVR.Overlay.SetOverlayFlag(_panelHandle, VROverlayFlags.NoDashboardTab, true);
-            OpenVR.Overlay.SetOverlayFlag(_panelHandle, VROverlayFlags.HideLaserIntersection, true);
+            // SteamVR owns the controller laser for overlays: legacy
+            // GetControllerState returns no buttons to overlay apps, so the
+            // panel must take simulated mouse events instead. The interactive
+            // flag keeps the laser on while the panel is visible even when the
+            // dashboard is closed, and the mouse scale defines the panel's
+            // laser/intersection height (default 1x1 would make it square).
+            OpenVR.Overlay.SetOverlayInputMethod(_panelHandle, VROverlayInputMethod.Mouse);
+            var panelScale = new HmdVector2_t { v0 = PanelTexW, v1 = PanelTexH };
+            OpenVR.Overlay.SetOverlayMouseScale(_panelHandle, ref panelScale);
+            OpenVR.Overlay.SetOverlayFlag(_panelHandle,
+                VROverlayFlags.MakeOverlaysInteractiveIfVisible, true);
             OpenVR.Overlay.SetOverlayWidthInMeters(_panelHandle, 0.55f);
             OpenVR.Overlay.SetOverlaySortOrder(_panelHandle, 200);
         }
@@ -117,22 +124,6 @@ internal sealed partial class MainForm
             _thumbnailHandle = OpenVR.k_ulOverlayHandleInvalid;
         }
 
-        err = OpenVR.Overlay.CreateOverlay(LaserKey, "RealOverlay Laser", ref _laserHandle);
-        if (err == EVROverlayError.KeyInUse)
-            err = OpenVR.Overlay.FindOverlay(LaserKey, ref _laserHandle);
-        if (err == EVROverlayError.None)
-        {
-            OpenVR.Overlay.SetOverlayFlag(_laserHandle, VROverlayFlags.NoDashboardTab, true);
-            OpenVR.Overlay.SetOverlayFlag(_laserHandle, VROverlayFlags.HideLaserIntersection, true);
-            OpenVR.Overlay.SetOverlaySortOrder(_laserHandle, 300);
-            UploadSolidTexture(_laserHandle, 8, 1024, Color.FromArgb(255, 0, 220, 255));
-            OpenVR.Overlay.SetOverlayAlpha(_laserHandle, 0.75f);
-        }
-        else
-        {
-            _laserHandle = OpenVR.k_ulOverlayHandleInvalid;
-        }
-
         _lastPanelSignature = "";
         RedrawPanel(force: true);
 
@@ -143,18 +134,17 @@ internal sealed partial class MainForm
 
     private void DestroyVrPanel()
     {
-        foreach (var handle in new[] { _panelHandle, _dashboardHandle, _laserHandle })
+        foreach (var handle in new[] { _panelHandle, _dashboardHandle })
         {
             if (handle == OpenVR.k_ulOverlayHandleInvalid) continue;
             try { OpenVR.Overlay.DestroyOverlay(handle); } catch { /* SteamVR may be gone */ }
         }
-        _panelHandle = _dashboardHandle = _thumbnailHandle = _laserHandle = OpenVR.k_ulOverlayHandleInvalid;
+        _panelHandle = _dashboardHandle = _thumbnailHandle = OpenVR.k_ulOverlayHandleInvalid;
         _panelVisible = false;
         _pointerPx = null;
         _hoverId = null;
         _dragSliderId = null;
         _heldButtonId = null;
-        _triggerWasDown = false;
         UpdatePanelButton();
     }
 
@@ -182,8 +172,6 @@ internal sealed partial class MainForm
     {
         if (_panelHandle != OpenVR.k_ulOverlayHandleInvalid)
             OpenVR.Overlay.HideOverlay(_panelHandle);
-        if (_laserHandle != OpenVR.k_ulOverlayHandleInvalid)
-            OpenVR.Overlay.HideOverlay(_laserHandle);
         _panelVisible = false;
         _settings.PanelVisible = false;
         _pointerPx = null;
@@ -239,17 +227,6 @@ internal sealed partial class MainForm
     }
 
     // ---------- drawing ----------
-
-    private void UploadSolidTexture(ulong handle, int w, int h, Color color)
-    {
-        var pixels = new byte[w * h * 4];
-        for (int i = 0; i < pixels.Length; i += 4)
-        {
-            pixels[i] = color.R; pixels[i + 1] = color.G;
-            pixels[i + 2] = color.B; pixels[i + 3] = color.A;
-        }
-        UploadRaw(handle, pixels, w, h);
-    }
 
     private static void UploadRaw(ulong handle, byte[] rgba, int w, int h)
     {
@@ -334,7 +311,7 @@ internal sealed partial class MainForm
                 }
             }
 
-            g.DrawString("両グリップ同時押し: パネル表示/非表示　移動・回転ボタンは長押しで連続",
+            g.DrawString("閉じた後はダッシュボードの RealOverlay から再表示　移動・回転は長押しで連続",
                 smallFont, gray, 40, 632);
 
             if (_pointerPx is { } pointer)
@@ -391,7 +368,10 @@ internal sealed partial class MainForm
         if (!_connected) return;
         try
         {
-            PollDashboardEvents();
+            PollOverlayMouseEvents(_panelHandle);
+            PollOverlayMouseEvents(_dashboardHandle);
+            if (_pointerHeld && _pointerPx != null)
+                HandlePointer(_pointerPx, down: false, up: false, held: true);
             PollControllers();
         }
         catch
@@ -400,12 +380,14 @@ internal sealed partial class MainForm
         }
     }
 
-    private void PollDashboardEvents()
+    private bool _pointerHeld;
+
+    private void PollOverlayMouseEvents(ulong handle)
     {
-        if (_dashboardHandle == OpenVR.k_ulOverlayHandleInvalid) return;
+        if (handle == OpenVR.k_ulOverlayHandleInvalid) return;
         var vrEvent = new VREvent_t();
         while (OpenVR.Overlay.PollNextOverlayEvent(
-                   _dashboardHandle, ref vrEvent, (uint)Marshal.SizeOf<VREvent_t>()))
+                   handle, ref vrEvent, (uint)Marshal.SizeOf<VREvent_t>()))
         {
             var type = (EVREventType)vrEvent.eventType;
             if (type is not (EVREventType.VREvent_MouseMove
@@ -414,28 +396,22 @@ internal sealed partial class MainForm
                 continue;
             // Mouse event coords are GL space: bottom-left of the texture is (0,0).
             var point = new PointF(vrEvent.data.mouse.x, PanelTexH - vrEvent.data.mouse.y);
+            if (type == EVREventType.VREvent_MouseButtonDown) _pointerHeld = true;
+            if (type == EVREventType.VREvent_MouseButtonUp) _pointerHeld = false;
             HandlePointer(point,
                 down: type == EVREventType.VREvent_MouseButtonDown,
                 up: type == EVREventType.VREvent_MouseButtonUp,
-                held: _dragSliderId != null || _heldButtonId != null);
+                held: _pointerHeld);
         }
     }
 
     private void PollControllers()
     {
-        var poses = new TrackedDevicePose_t[OpenVR.k_unMaxTrackedDeviceCount];
-        OpenVR.System.GetDeviceToAbsoluteTrackingPose(
-            ETrackingUniverseOrigin.TrackingUniverseStanding, 0f, poses);
-
-        const ulong triggerMask = 1UL << (int)EVRButtonId.k_EButton_SteamVR_Trigger;
+        // Best-effort only: legacy controller state is not delivered to most
+        // overlay apps, so the both-grips toggle may not fire. The panel's
+        // own close button and the dashboard tab are the reliable routes.
         const ulong gripMask = 1UL << (int)EVRButtonId.k_EButton_Grip;
-
         int gripCount = 0;
-        PointF? bestPoint = null;
-        float bestDistance = float.MaxValue;
-        Vec3 bestOrigin = default, bestHit = default;
-        bool triggerDown = false;
-
         for (uint i = 1; i < OpenVR.k_unMaxTrackedDeviceCount; i++)
         {
             if (OpenVR.System.GetTrackedDeviceClass(i) != ETrackedDeviceClass.Controller)
@@ -445,84 +421,12 @@ internal sealed partial class MainForm
                     (uint)Marshal.SizeOf<VRControllerState_t>()))
                 continue;
             if ((state.ulButtonPressed & gripMask) != 0) gripCount++;
-
-            if (!_panelVisible || _panelHandle == OpenVR.k_ulOverlayHandleInvalid) continue;
-            if (!poses[i].bPoseIsValid) continue;
-
-            var m = poses[i].mDeviceToAbsoluteTracking;
-            var origin = new Vec3(m.m3, m.m7, m.m11);
-            var direction = new Vec3(-m.m2, -m.m6, -m.m10).Normalized();
-
-            var prm = new VROverlayIntersectionParams_t
-            {
-                vSource = new HmdVector3_t { v0 = (float)origin.X, v1 = (float)origin.Y, v2 = (float)origin.Z },
-                vDirection = new HmdVector3_t { v0 = (float)direction.X, v1 = (float)direction.Y, v2 = (float)direction.Z },
-                eOrigin = ETrackingUniverseOrigin.TrackingUniverseStanding
-            };
-            var results = new VROverlayIntersectionResults_t();
-            if (!OpenVR.Overlay.ComputeOverlayIntersection(_panelHandle, ref prm, ref results))
-                continue;
-            if (results.fDistance >= bestDistance) continue;
-
-            bestDistance = results.fDistance;
-            bestOrigin = origin;
-            bestHit = new Vec3(results.vPoint.v0, results.vPoint.v1, results.vPoint.v2);
-            bestPoint = new PointF(results.vUVs.v0 * PanelTexW,
-                (1f - results.vUVs.v1) * PanelTexH);
-            triggerDown = (state.ulButtonPressed & triggerMask) != 0 || state.rAxis1.x > 0.5f;
         }
 
         bool bothGrips = gripCount >= 2;
         if (bothGrips && !_bothGripsWereDown)
             ToggleVrPanel();
         _bothGripsWereDown = bothGrips;
-
-        if (!_panelVisible)
-        {
-            _triggerWasDown = false;
-            return;
-        }
-
-        UpdateLaser(bestPoint != null, bestOrigin, bestHit);
-        HandlePointer(bestPoint,
-            down: triggerDown && !_triggerWasDown,
-            up: !triggerDown && _triggerWasDown,
-            held: triggerDown);
-        _triggerWasDown = triggerDown;
-    }
-
-    private void UpdateLaser(bool show, Vec3 origin, Vec3 hit)
-    {
-        if (_laserHandle == OpenVR.k_ulOverlayHandleInvalid) return;
-        if (!show)
-        {
-            OpenVR.Overlay.HideOverlay(_laserHandle);
-            return;
-        }
-        var dir = hit + origin * -1;
-        double length = dir.Length;
-        if (length < 0.05)
-        {
-            OpenVR.Overlay.HideOverlay(_laserHandle);
-            return;
-        }
-        var up = dir.Normalized(); // panel local +Y runs along the ray
-        var seed = Math.Abs(up.Y) < 0.9 ? new Vec3(0, 1, 0) : new Vec3(1, 0, 0);
-        var right = Vec3.Cross(up, seed).Normalized();
-        var back = Vec3.Cross(right, up).Normalized();
-        var center = origin + dir * 0.5;
-
-        var matrix = new HmdMatrix34_t
-        {
-            m0 = (float)right.X, m1 = (float)up.X, m2 = (float)back.X, m3 = (float)center.X,
-            m4 = (float)right.Y, m5 = (float)up.Y, m6 = (float)back.Y, m7 = (float)center.Y,
-            m8 = (float)right.Z, m9 = (float)up.Z, m10 = (float)back.Z, m11 = (float)center.Z
-        };
-        OpenVR.Overlay.SetOverlayTransformAbsolute(
-            _laserHandle, ETrackingUniverseOrigin.TrackingUniverseStanding, ref matrix);
-        // Texture is 8x1024, so width = length * 8/1024 makes the height span the ray.
-        OpenVR.Overlay.SetOverlayWidthInMeters(_laserHandle, (float)(length * 8.0 / 1024.0));
-        OpenVR.Overlay.ShowOverlay(_laserHandle);
     }
 
     private void HandlePointer(PointF? point, bool down, bool up, bool held)
