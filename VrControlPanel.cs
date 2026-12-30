@@ -31,6 +31,7 @@ internal sealed partial class MainForm
     private int _greenTexH = PanelTexH;
 
     private PointF? _pointerPx;
+    private PointF? _lastMousePoint;
     private string? _hoverId;
     private string? _dragSliderId;
     private string? _heldButtonId;
@@ -580,6 +581,7 @@ internal sealed partial class MainForm
             // comes from the controller ray: mouse-event coordinates do
             // not match the visual pointer, which broke border/handle
             // grabbing while large buttons still worked.
+            if (fromGreen) _lastMousePoint = point;
             if (fromGreen && _settingsUiVisible && _pointerPx is { } rayPoint &&
                 (DateTime.Now - _lastRayHitAt).TotalMilliseconds < 300)
                 point = rayPoint;

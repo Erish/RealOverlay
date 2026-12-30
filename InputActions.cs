@@ -272,8 +272,13 @@ internal sealed partial class MainForm
             // down wins, otherwise the hand aiming closest to the panel
             // center. (Nearest-by-distance plus a sticky owner locked
             // operation to whichever hand hit first.)
-            float centerDist = Math.Abs(panelX - PanelTexW / 2f)
-                             + Math.Abs(panelY - PanelTexH / 2f);
+            // SteamVR's laser (and its mouse events) belongs to one hand;
+            // pick the hand whose ray point is closest to the last mouse
+            // point so the other hand's ray cannot offset the pointer.
+            float centerDist = _lastMousePoint is { } mp &&
+                               (DateTime.Now - _lastMouseEventAt).TotalMilliseconds < 1000
+                ? Math.Abs(panelX - mp.X) + Math.Abs(panelY - mp.Y)
+                : Math.Abs(panelX - PanelTexW / 2f) + Math.Abs(panelY - PanelTexH / 2f);
             float score = handTrigger ? centerDist - 100000f : centerDist;
             if (score >= bestScore) continue;
 
