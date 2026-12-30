@@ -44,6 +44,9 @@ internal sealed partial class MainForm
     private bool _greenTextureDirty;
     private int _rawUploadCount;
     private float _lastWidthMeters = -1f;
+    private readonly D3DOverlayTexture _greenTexture = new();
+    private readonly D3DOverlayTexture _dashboardTexture = new();
+    private bool? _d3dPath; // null until first upload decides
     private int _lastMouseScaleH = -1;
 
     // border-drag resize state
@@ -139,6 +142,11 @@ internal sealed partial class MainForm
             try { OpenVR.Overlay.DestroyOverlay(_dashboardHandle); } catch { /* SteamVR may be gone */ }
         }
         _dashboardHandle = _thumbnailHandle = OpenVR.k_ulOverlayHandleInvalid;
+        _greenTexture.Dispose();
+        _dashboardTexture.Dispose();
+        _d3dPath = null;
+        _lastWidthMeters = -1f;
+        _lastMouseScaleH = -1;
         _settingsUiVisible = false;
         _pointerPx = null;
         _hoverId = null;
@@ -222,6 +230,28 @@ internal sealed partial class MainForm
     }
 
     /// <summary>
+    /// Presents a bitmap on an overlay. Prefers the D3D11 shared-texture
+    /// path (flicker-free continuous updates, like OVR Advanced Settings);
+    /// falls back to SetOverlayRaw when D3D is unavailable.
+    /// </summary>
+    private void UploadSurface(ulong handle, D3DOverlayTexture texture, Bitmap bitmap)
+    {
+        var bgra = BitmapToBgra(bitmap);
+        if (_d3dPath != false && texture.Upload(handle, bgra, bitmap.Width, bitmap.Height))
+        {
+            if (_d3dPath == null) Log("texture path: D3D11 shared texture");
+            _d3dPath = true;
+            return;
+        }
+        if (_d3dPath == null) Log("texture path: SetOverlayRaw fallback");
+        _d3dPath = false;
+        // BGRA -> RGBA for SetOverlayRaw
+        for (int i = 0; i < bgra.Length; i += 4)
+            (bgra[i], bgra[i + 2]) = (bgra[i + 2], bgra[i]);
+        UploadRaw(handle, bgra, bitmap.Width, bitmap.Height);
+    }
+
+    /// <summary>
     /// Redraws the green-screen texture (key color, plus settings UI and
     /// border frame while shown) and the dashboard copy. SetOverlayRaw
     /// blinks per write and SteamVR stops accepting it after roughly 200
@@ -236,10 +266,10 @@ internal sealed partial class MainForm
             _lastWidthMeters = (float)_settings.Width;
             OpenVR.Overlay.SetOverlayWidthInMeters(_handle, _lastWidthMeters);
         }
-        if (deferUpload || (!force && _dragSliderId != null))
+        if (_d3dPath == false && (deferUpload || (!force && _dragSliderId != null)))
         {
-            // During a slider drag the physical size/position follows live
-            // and the texture (with its value labels) updates once on release.
+            // Raw fallback only: during a slider drag the physical
+            // size/position follows live and the texture updates on release.
             _greenTextureDirty = true;
             return;
         }
@@ -251,9 +281,13 @@ internal sealed partial class MainForm
             _settingsUiVisible, _visible, _settings.Circle, _settings.Upright,
             _settings.Width.ToString("F2"), _settings.Height.ToString("F2"),
             _settings.Distance.ToString("F2"), _settings.AlphaPercent.ToString("F0"),
-            _settings.ColorArgb, _greenTexH);
+            _settings.ColorArgb, _greenTexH,
+            _d3dPath == false ? "" : (_hoverId ?? ""),
+            _d3dPath == false ? "" : (_heldButtonId ?? ""),
+            _d3dPath == false ? "" : _draggingHandle.ToString());
         if (!force && signature == _lastUiSignature) return;
-        if (!force && (DateTime.Now - _lastUiUploadAt).TotalMilliseconds < 120)
+        if (!force && (DateTime.Now - _lastUiUploadAt).TotalMilliseconds <
+            (_d3dPath == false ? 120 : 33))
         {
             _uiRedrawPending = true;
             return;
@@ -296,8 +330,7 @@ internal sealed partial class MainForm
                     DrawHandle(g);
                 }
             }
-            var rgba = BitmapToRgba(bitmap);
-            UploadRaw(_handle, rgba, PanelTexW, _greenTexH);
+            UploadSurface(_handle, _greenTexture, bitmap);
             if (_lastMouseScaleH != _greenTexH)
             {
                 _lastMouseScaleH = _greenTexH;
@@ -323,20 +356,19 @@ internal sealed partial class MainForm
                 g.Clear(Color.FromArgb(255, 26, 32, 44));
                 DrawUiElements(g);
             }
-            var rgba = BitmapToRgba(bitmap);
             if (dashboardVisible)
-                UploadRaw(_dashboardHandle, rgba, PanelTexW, PanelTexH);
+                UploadSurface(_dashboardHandle, _dashboardTexture, bitmap);
             if (thumbStale)
             {
                 _lastThumbSignature = thumbSignature;
-                UploadRaw(_thumbnailHandle, rgba, PanelTexW, PanelTexH);
+                UploadRaw(_thumbnailHandle, BitmapToRgba(bitmap), PanelTexW, PanelTexH);
             }
         }
     }
 
     private void DrawHandle(Graphics g)
     {
-        bool active = _draggingHandle;
+        bool active = _draggingHandle || _hoverId == "handle";
         using var bg = new SolidBrush(active
             ? Color.FromArgb(255, 0, 150, 180)
             : Color.FromArgb(230, 38, 52, 72));
@@ -372,7 +404,7 @@ internal sealed partial class MainForm
 
         foreach (var el in PanelElements())
         {
-            bool hover = false;
+            bool hover = el.Id == _hoverId;
             if (el.IsSlider)
             {
                 var (min, max, value, text) = SliderInfo(el.Id);
@@ -406,6 +438,24 @@ internal sealed partial class MainForm
                 }
                 g.DrawString(el.Label, font, white, el.Rect, centerFormat);
             }
+        }
+    }
+
+    private static byte[] BitmapToBgra(Bitmap bitmap)
+    {
+        var rect = new Rectangle(0, 0, bitmap.Width, bitmap.Height);
+        var data = bitmap.LockBits(rect, ImageLockMode.ReadOnly, PixelFormat.Format32bppArgb);
+        try
+        {
+            var bgra = new byte[bitmap.Width * bitmap.Height * 4];
+            for (int y = 0; y < bitmap.Height; y++)
+                Marshal.Copy(data.Scan0 + y * data.Stride, bgra,
+                    y * bitmap.Width * 4, bitmap.Width * 4);
+            return bgra;
+        }
+        finally
+        {
+            bitmap.UnlockBits(data);
         }
     }
 
