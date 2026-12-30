@@ -67,6 +67,16 @@ internal sealed partial class MainForm
     private double _handleStartYaw, _handleStartPitch;
     private double _handleGrabCtrlYaw, _handleGrabCtrlPitch;
     private double _lastAppliedYaw = double.NaN, _lastAppliedPitch = double.NaN;
+    // Ray-based drag state: panel coordinates shift when the overlay
+    // resizes/moves under a fixed ray, which fed back into the size and
+    // made it oscillate. World-space ray/plane hits do not.
+    private uint _resizeControllerIndex = OpenVR.k_unMaxTrackedDeviceCount;
+    private Vec3 _resizeStartHit, _resizeBasisRight, _resizeBasisUp, _resizeBasisBack;
+    private bool _resizeHasRay;
+    private uint _sliderControllerIndex = OpenVR.k_unMaxTrackedDeviceCount;
+    private Vec3 _sliderStartHit, _sliderRight, _sliderBack, _sliderCenter;
+    private double _sliderStartRatio, _sliderTrackWorld;
+    private bool _sliderHasRay;
 
     private sealed record PanelElement(string Id, RectangleF Rect, string Label, bool IsSlider = false);
 
@@ -588,6 +598,11 @@ internal sealed partial class MainForm
             _resizeStartWidth = _settings.Width;
             _resizeStartHeight = _settings.Height;
             _resizeStartCenter = new Vec3(_settings.PosX, _settings.PosY, _settings.PosZ);
+            _resizeControllerIndex = _lastRayControllerIndex;
+            (_resizeBasisRight, _resizeBasisUp, _resizeBasisBack) =
+                BasisFromEuler(_settings.Yaw, _settings.Pitch, _settings.Roll);
+            _resizeHasRay = TryGetControllerRay(_resizeControllerIndex, out var rOrigin, out var rDir)
+                && RayPlaneHit(rOrigin, rDir, _resizeStartCenter, _resizeBasisBack, out _resizeStartHit);
             Log($"border resize start L={_resizeLeft} R={_resizeRight} T={_resizeTop} B={_resizeBottom}");
         }
         else if (down && hit != null)
@@ -595,6 +610,15 @@ internal sealed partial class MainForm
             if (hit.IsSlider)
             {
                 _dragSliderId = hit.Id;
+                _sliderControllerIndex = _lastRayControllerIndex;
+                (_sliderRight, _, _sliderBack) =
+                    BasisFromEuler(_settings.Yaw, _settings.Pitch, _settings.Roll);
+                _sliderCenter = new Vec3(_settings.PosX, _settings.PosY, _settings.PosZ);
+                _sliderStartRatio = Math.Clamp(
+                    (point!.Value.X - hit.Rect.X) / hit.Rect.Width, 0, 1);
+                _sliderTrackWorld = hit.Rect.Width / PanelTexW * _settings.Width;
+                _sliderHasRay = TryGetControllerRay(_sliderControllerIndex, out var sOrigin, out var sDir)
+                    && RayPlaneHit(sOrigin, sDir, _sliderCenter, _sliderBack, out _sliderStartHit);
                 ApplySlider(hit, point!.Value);
             }
             else
@@ -807,8 +831,20 @@ internal sealed partial class MainForm
 
     private void ApplyBorderResize(PointF point)
     {
-        double dxM = (point.X - _resizeStartPoint.X) / PanelTexW * _resizeStartWidth;
-        double dyM = (point.Y - _resizeStartPoint.Y) / PanelTexH * _resizeStartHeight;
+        double dxM, dyM;
+        if (_resizeHasRay
+            && TryGetControllerRay(_resizeControllerIndex, out var origin, out var direction)
+            && RayPlaneHit(origin, direction, _resizeStartCenter, _resizeBasisBack, out var hit))
+        {
+            var delta = hit + _resizeStartHit * -1;
+            dxM = Dot(delta, _resizeBasisRight);
+            dyM = -Dot(delta, _resizeBasisUp);
+        }
+        else
+        {
+            dxM = (point.X - _resizeStartPoint.X) / PanelTexW * _resizeStartWidth;
+            dyM = (point.Y - _resizeStartPoint.Y) / PanelTexH * _resizeStartHeight;
+        }
 
         double width = _resizeStartWidth;
         if (_resizeRight) width = _resizeStartWidth + dxM;
@@ -844,7 +880,18 @@ internal sealed partial class MainForm
     private void ApplySlider(PanelElement slider, PointF point)
     {
         var (min, max, _, _) = SliderInfo(slider.Id);
-        double ratio = Math.Clamp((point.X - slider.Rect.X) / slider.Rect.Width, 0, 1);
+        double ratio;
+        if (_sliderHasRay && _sliderTrackWorld > 0.001
+            && TryGetControllerRay(_sliderControllerIndex, out var origin, out var direction)
+            && RayPlaneHit(origin, direction, _sliderCenter, _sliderBack, out var hit))
+        {
+            double deltaM = Dot(hit + _sliderStartHit * -1, _sliderRight);
+            ratio = Math.Clamp(_sliderStartRatio + deltaM / _sliderTrackWorld, 0, 1);
+        }
+        else
+        {
+            ratio = Math.Clamp((point.X - slider.Rect.X) / slider.Rect.Width, 0, 1);
+        }
         double value = min + (max - min) * ratio;
         switch (slider.Id)
         {
