@@ -38,6 +38,7 @@ internal sealed partial class MainForm
     private DateTime _lastRepeat;
     private string _lastUiSignature = "";
     private string? _lastThumbSignature;
+    private DateTime _lastRayHitAt;
     private DateTime _lastMouseEventAt = DateTime.MinValue;
     private DateTime _lastUiUploadAt = DateTime.MinValue;
     private bool _uiRedrawPending;
@@ -574,6 +575,9 @@ internal sealed partial class MainForm
             var point = new PointF(mx, fromGreen
                 ? (texH - my) / texH * CanvasPanelH - CanvasMargin
                 : (texH - my) / texH * PanelTexH);
+            if (fromGreen && _settingsUiVisible &&
+                (DateTime.Now - _lastRayHitAt).TotalMilliseconds < 300)
+                continue;
             bool down = type == EVREventType.VREvent_MouseButtonDown && !_mouseDown;
             bool up = type == EVREventType.VREvent_MouseButtonUp;
             _lastMouseEventAt = DateTime.Now;

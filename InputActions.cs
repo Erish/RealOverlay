@@ -171,7 +171,7 @@ internal sealed partial class MainForm
             {
                 ulActionSet = _actionSetHandle,
                 ulRestrictedToDevice = 0,
-                nPriority = OpenVR.k_nActionSetOverlayGlobalPriorityMin
+                nPriority = OpenVR.k_nActionSetOverlayGlobalPriorityMax
             }
         };
         var err = OpenVR.Input.UpdateActionState(sets,
@@ -297,15 +297,7 @@ internal sealed partial class MainForm
             return; // mouse events (if any) own the pointer
         }
 
-        // SteamVR mouse events are the primary pointer source when they
-        // are flowing; the ray path calling HandlePointer as well made
-        // hover alternate between the two point conversions.
-        if ((DateTime.Now - _lastMouseEventAt).TotalMilliseconds < 500)
-        {
-            _actionDown = triggerDown;
-            return;
-        }
-
+        _lastRayHitAt = DateTime.Now;
         bool downEdge = triggerDown && !_actionDown;
         bool upEdge = !triggerDown && _actionDown;
         _actionDown = triggerDown;
