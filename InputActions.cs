@@ -229,7 +229,7 @@ internal sealed partial class MainForm
             ETrackingUniverseOrigin.TrackingUniverseStanding, 0f, poses);
 
         PointF? bestPoint = null;
-        float bestDistance = float.MaxValue;
+        float bestScore = float.MaxValue;
         bool triggerDown = false;
         PointF? stickyPoint = null;
         bool stickyTrigger = false;
@@ -268,19 +268,24 @@ internal sealed partial class MainForm
                 stickyPoint = hitPoint;
                 stickyTrigger = handTrigger;
             }
-            if (hitDistance >= bestDistance) continue;
+            // Either hand can own the pointer: a hand whose trigger is
+            // down wins, otherwise the hand aiming closest to the panel
+            // center. (Nearest-by-distance plus a sticky owner locked
+            // operation to whichever hand hit first.)
+            float centerDist = Math.Abs(panelX - PanelTexW / 2f)
+                             + Math.Abs(panelY - PanelTexH / 2f);
+            float score = handTrigger ? centerDist - 100000f : centerDist;
+            if (score >= bestScore) continue;
 
-            bestDistance = hitDistance;
+            bestScore = score;
             _lastRayControllerIndex = i;
             bestPoint = hitPoint;
             triggerDown = handTrigger;
         }
 
-        // The controller that already owns the pointer keeps it while it
-        // still hits the panel; otherwise the nearest hit takes over.
-        // Without this, two controllers pointing at the panel alternated
-        // hover/clicks between different controls.
-        if (stickyPoint != null)
+        // While a drag/click is held, the owning controller keeps the
+        // pointer so it cannot switch hands mid-drag.
+        if (stickyPoint != null && (_mouseDown || _actionDown))
         {
             bestPoint = stickyPoint;
             triggerDown = stickyTrigger;
