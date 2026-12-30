@@ -69,7 +69,8 @@ internal sealed partial class MainForm
     private Vec3 _handleGrabControllerPos;
     private Vec3 _handleStartCenter;
     private PointF _handleStartPoint;
-    private Vec3 _handleGrabOffset; // handle center minus pointer hit point at grab
+    private Vec3 _handleGrabOffset;
+    private Vec3 _handleStartBack = new(0, 0, 1); // handle center minus pointer hit point at grab
     private double _handleStartYaw, _handleStartPitch;
     private double _handleGrabCtrlYaw, _handleGrabCtrlPitch;
     private double _lastAppliedYaw = double.NaN, _lastAppliedPitch = double.NaN;
@@ -761,6 +762,7 @@ internal sealed partial class MainForm
         {
             (_handleGrabCtrlYaw, _handleGrabCtrlPitch) = ControllerYawPitch(rayDir);
             var (_, up0, back0) = BasisFromEuler(_settings.Yaw, _settings.Pitch, _settings.Roll);
+            _handleStartBack = back0;
             var handleCenter = _handleStartCenter + HandleOffsetFromCenter(up0);
             if (RayPlaneHit(rayOrigin, rayDir, _handleStartCenter, back0, out var hit))
                 _handleGrabOffset = handleCenter + hit * -1;
@@ -845,10 +847,13 @@ internal sealed partial class MainForm
         _settings.Yaw = _handleStartYaw + WrapDegrees(ctrlYaw - _handleGrabCtrlYaw);
         _settings.Pitch = Math.Clamp(
             _handleStartPitch + (ctrlPitch - _handleGrabCtrlPitch), -89, 89);
-        var (_, up, back) = BasisFromEuler(_settings.Yaw, _settings.Pitch, _settings.Roll);
-        double depthShift = Dot(origin + _handleGrabControllerPos * -1, back);
-        var planePoint = _handleStartCenter + back * depthShift;
-        if (!RayPlaneHit(origin, direction, planePoint, back, out var hit)) return;
+        var (_, up, _) = BasisFromEuler(_settings.Yaw, _settings.Pitch, _settings.Roll);
+        // Depth axis stays as it was at grab time: using the current
+        // (rotating) back vector projected sideways controller movement
+        // into depth whenever pitch changed during the drag.
+        double depthShift = Dot(origin + _handleGrabControllerPos * -1, _handleStartBack);
+        var planePoint = _handleStartCenter + _handleStartBack * depthShift;
+        if (!RayPlaneHit(origin, direction, planePoint, _handleStartBack, out var hit)) return;
         var center = hit + _handleGrabOffset + HandleOffsetFromCenter(up) * -1;
         if (Math.Abs(center.X - _settings.PosX) < 0.001 &&
             Math.Abs(center.Y - _settings.PosY) < 0.001 &&
