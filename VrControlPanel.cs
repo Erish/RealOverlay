@@ -30,7 +30,6 @@ internal sealed partial class MainForm
     private string? _heldButtonId;
     private DateTime _heldSince;
     private DateTime _lastRepeat;
-    private bool _bothGripsWereDown;
     private string _lastPanelSignature = "";
 
     private sealed record PanelElement(string Id, RectangleF Rect, string Label, bool IsSlider = false);
@@ -85,8 +84,7 @@ internal sealed partial class MainForm
         }
 
         var err = OpenVR.Overlay.CreateOverlay(PanelKey, "RealOverlay Control", ref _panelHandle);
-        if (err == EVROverlayError.KeyInUse)
-            err = OpenVR.Overlay.FindOverlay(PanelKey, ref _panelHandle);
+        Log($"CreateOverlay(panel) -> {err} handle={_panelHandle}");
         if (err == EVROverlayError.None)
         {
             OpenVR.Overlay.SetOverlayFlag(_panelHandle, VROverlayFlags.NoDashboardTab, true);
@@ -96,11 +94,10 @@ internal sealed partial class MainForm
             // flag keeps the laser on while the panel is visible even when the
             // dashboard is closed, and the mouse scale defines the panel's
             // laser/intersection height (default 1x1 would make it square).
-            OpenVR.Overlay.SetOverlayInputMethod(_panelHandle, VROverlayInputMethod.Mouse);
+            Log($"SetOverlayInputMethod(panel) -> {OpenVR.Overlay.SetOverlayInputMethod(_panelHandle, VROverlayInputMethod.Mouse)}");
             var panelScale = new HmdVector2_t { v0 = PanelTexW, v1 = PanelTexH };
-            OpenVR.Overlay.SetOverlayMouseScale(_panelHandle, ref panelScale);
-            OpenVR.Overlay.SetOverlayFlag(_panelHandle,
-                VROverlayFlags.MakeOverlaysInteractiveIfVisible, true);
+            Log($"SetOverlayMouseScale(panel) -> {OpenVR.Overlay.SetOverlayMouseScale(_panelHandle, ref panelScale)}");
+            Log($"SetOverlayFlag(panel, interactive) -> {OpenVR.Overlay.SetOverlayFlag(_panelHandle, VROverlayFlags.MakeOverlaysInteractiveIfVisible, true)}");
             OpenVR.Overlay.SetOverlayWidthInMeters(_panelHandle, 0.55f);
             OpenVR.Overlay.SetOverlaySortOrder(_panelHandle, 200);
         }
@@ -111,6 +108,7 @@ internal sealed partial class MainForm
 
         err = OpenVR.Overlay.CreateDashboardOverlay(DashboardKey, "RealOverlay",
             ref _dashboardHandle, ref _thumbnailHandle);
+        Log($"CreateDashboardOverlay -> {err} handle={_dashboardHandle} thumb={_thumbnailHandle}");
         if (err == EVROverlayError.None)
         {
             OpenVR.Overlay.SetOverlayInputMethod(_dashboardHandle, VROverlayInputMethod.Mouse);
@@ -370,17 +368,15 @@ internal sealed partial class MainForm
         {
             PollOverlayMouseEvents(_panelHandle);
             PollOverlayMouseEvents(_dashboardHandle);
-            if (_pointerHeld && _pointerPx != null)
+            PollInputActions();
+            if ((_mouseDown || _actionDown) && _pointerPx != null)
                 HandlePointer(_pointerPx, down: false, up: false, held: true);
-            PollControllers();
         }
         catch
         {
             // SteamVR may have exited; the event timer reports the disconnect.
         }
     }
-
-    private bool _pointerHeld;
 
     private void PollOverlayMouseEvents(ulong handle)
     {
@@ -394,39 +390,22 @@ internal sealed partial class MainForm
                 or EVREventType.VREvent_MouseButtonDown
                 or EVREventType.VREvent_MouseButtonUp))
                 continue;
-            // Mouse event coords are GL space: bottom-left of the texture is (0,0).
-            var point = new PointF(vrEvent.data.mouse.x, PanelTexH - vrEvent.data.mouse.y);
-            if (type == EVREventType.VREvent_MouseButtonDown) _pointerHeld = true;
-            if (type == EVREventType.VREvent_MouseButtonUp) _pointerHeld = false;
+            // Mouse event coords are GL space: bottom-left of the texture is (0,0),
+            // scaled by the overlay mouse scale. Some runtimes report 0..1 instead.
+            float mx = vrEvent.data.mouse.x, my = vrEvent.data.mouse.y;
+            if (mx <= 1.5f && my <= 1.5f) { mx *= PanelTexW; my *= PanelTexH; }
+            var point = new PointF(mx, PanelTexH - my);
+            bool down = type == EVREventType.VREvent_MouseButtonDown;
+            bool up = type == EVREventType.VREvent_MouseButtonUp;
+            if (down) Log($"mouse down at {point} handle={handle}");
+            if (up) Log($"mouse up at {point} handle={handle}");
             HandlePointer(point,
-                down: type == EVREventType.VREvent_MouseButtonDown,
-                up: type == EVREventType.VREvent_MouseButtonUp,
-                held: _pointerHeld);
+                down: down && !_actionDown,
+                up: up && !_actionDown,
+                held: down || _mouseDown || _actionDown);
+            if (down) _mouseDown = true;
+            if (up) _mouseDown = false;
         }
-    }
-
-    private void PollControllers()
-    {
-        // Best-effort only: legacy controller state is not delivered to most
-        // overlay apps, so the both-grips toggle may not fire. The panel's
-        // own close button and the dashboard tab are the reliable routes.
-        const ulong gripMask = 1UL << (int)EVRButtonId.k_EButton_Grip;
-        int gripCount = 0;
-        for (uint i = 1; i < OpenVR.k_unMaxTrackedDeviceCount; i++)
-        {
-            if (OpenVR.System.GetTrackedDeviceClass(i) != ETrackedDeviceClass.Controller)
-                continue;
-            var state = new VRControllerState_t();
-            if (!OpenVR.System.GetControllerState(i, ref state,
-                    (uint)Marshal.SizeOf<VRControllerState_t>()))
-                continue;
-            if ((state.ulButtonPressed & gripMask) != 0) gripCount++;
-        }
-
-        bool bothGrips = gripCount >= 2;
-        if (bothGrips && !_bothGripsWereDown)
-            ToggleVrPanel();
-        _bothGripsWereDown = bothGrips;
     }
 
     private void HandlePointer(PointF? point, bool down, bool up, bool held)

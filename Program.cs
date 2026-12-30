@@ -9,6 +9,15 @@ internal static class Program
     [STAThread]
     private static void Main()
     {
+        // A second instance would fight over the same overlay keys and every
+        // call on the adopted handles fails with RequestFailed.
+        using var mutex = new Mutex(true, "RealOverlay.SingleInstance", out bool createdNew);
+        if (!createdNew)
+        {
+            MessageBox.Show("RealOverlay は既に起動しています。既存のウインドウを使ってください。",
+                "RealOverlay", MessageBoxButtons.OK, MessageBoxIcon.Information);
+            return;
+        }
         ApplicationConfiguration.Initialize();
         Application.Run(new MainForm());
     }
@@ -345,11 +354,12 @@ internal sealed partial class MainForm : Form
             }
 
             var overlayError = OpenVR.Overlay.CreateOverlay(OverlayKey, OverlayName, ref _handle);
-            if (overlayError == EVROverlayError.KeyInUse)
-                overlayError = OpenVR.Overlay.FindOverlay(OverlayKey, ref _handle);
+            Log($"CreateOverlay(green) -> {overlayError} handle={_handle}");
             if (overlayError != EVROverlayError.None)
             {
-                SetStatus($"オーバーレイを作成できません: {OpenVR.Overlay.GetOverlayErrorNameFromEnum(overlayError)}");
+                SetStatus(overlayError == EVROverlayError.KeyInUse
+                    ? "同名オーバーレイが残っています。RealOverlay の別インスタンスを閉じるか SteamVR を再起動してください。"
+                    : $"オーバーレイを作成できません: {OpenVR.Overlay.GetOverlayErrorNameFromEnum(overlayError)}");
                 OpenVR.Shutdown();
                 return;
             }
@@ -360,6 +370,7 @@ internal sealed partial class MainForm : Form
             OpenVR.Overlay.SetOverlaySortOrder(_handle, 100);
             RefreshTexture();
             ApplyAlpha();
+            InitInputActions();
             CreateVrPanel();
             if (_settings.Placed)
             {
@@ -457,7 +468,10 @@ internal sealed partial class MainForm : Form
             var err = OpenVR.Overlay.SetOverlayRaw(_handle, pinned.AddrOfPinnedObject(),
                 (uint)texWidth, (uint)texHeight, 4);
             if (err != EVROverlayError.None)
+            {
+                Log($"SetOverlayRaw(green {texWidth}x{texHeight}) -> {err}");
                 SetStatus($"テクスチャ設定エラー: {OpenVR.Overlay.GetOverlayErrorNameFromEnum(err)}");
+            }
         }
         finally
         {
@@ -578,7 +592,10 @@ internal sealed partial class MainForm : Form
         var err = OpenVR.Overlay.SetOverlayTransformAbsolute(
             _handle, ETrackingUniverseOrigin.TrackingUniverseStanding, ref matrix);
         if (err != EVROverlayError.None)
+        {
+            Log($"SetOverlayTransformAbsolute(green) -> {err}");
             SetStatus($"配置エラー: {OpenVR.Overlay.GetOverlayErrorNameFromEnum(err)}");
+        }
     }
 
     private void SetVisible(bool visible)
@@ -596,6 +613,7 @@ internal sealed partial class MainForm : Form
         var err = visible ? OpenVR.Overlay.ShowOverlay(_handle) : OpenVR.Overlay.HideOverlay(_handle);
         if (err != EVROverlayError.None)
         {
+            Log($"{(visible ? "ShowOverlay" : "HideOverlay")}(green) -> {err}");
             SetStatus($"表示切替エラー: {OpenVR.Overlay.GetOverlayErrorNameFromEnum(err)}");
             return;
         }
