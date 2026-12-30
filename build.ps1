@@ -29,6 +29,12 @@ if ($running) {
     Start-Sleep -Milliseconds 500
 }
 
+# Stale obj from the WinForms era duplicates MainWindow.resources (MSB3577).
+foreach ($dir in @("obj", "bin")) {
+    $path = Join-Path $PSScriptRoot $dir
+    if (Test-Path $path) { Remove-Item $path -Recurse -Force }
+}
+
 dotnet publish RealOverlay.csproj -c Release -r win-x64 --self-contained true `
     -p:PublishSingleFile=true -o publish
 if ($LASTEXITCODE -ne 0) { throw "dotnet publish failed" }
