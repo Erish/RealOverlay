@@ -583,17 +583,18 @@ internal sealed partial class MainForm
             // not match the visual pointer, which broke border/handle
             // grabbing while large buttons still worked.
             if (fromGreen) _lastMousePoint = point;
-            if (fromGreen && _settingsUiVisible && _rayHitPoints.Count > 0 &&
-                (DateTime.Now - _lastRayHitAt).TotalMilliseconds < 300)
+            // The mouse event itself names the operating controller:
+            // always use that controller's ray point and position values
+            // for hover, click and drag, never the other hand's.
+            uint operating = vrEvent.trackedDeviceIndex;
+            if (fromGreen && _settingsUiVisible &&
+                operating < OpenVR.k_unMaxTrackedDeviceCount &&
+                OpenVR.System.GetTrackedDeviceClass(operating) == ETrackedDeviceClass.Controller)
             {
-                // The laser hand is the one whose ray point is closest to
-                // the mouse point; use its exact ray point and controller
-                // so border/handle drags track the operating hand.
-                var nearest = _rayHitPoints.OrderBy(kv =>
-                    Math.Abs(kv.Value.X - point.X) + Math.Abs(kv.Value.Y - point.Y)).First();
-                _lastRayControllerIndex = nearest.Key;
-                _pointerControllerIndex = nearest.Key;
-                point = nearest.Value;
+                _lastRayControllerIndex = operating;
+                _pointerControllerIndex = operating;
+                if (_rayHitPoints.TryGetValue(operating, out var opPoint))
+                    point = opPoint;
             }
             else if (fromGreen && _settingsUiVisible && _pointerPx is { } rayPoint &&
                 (DateTime.Now - _lastRayHitAt).TotalMilliseconds < 300)
