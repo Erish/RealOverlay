@@ -850,14 +850,14 @@ internal sealed partial class MainForm
         _settings.Yaw = _handleStartYaw + WrapDegrees(ctrlYaw - _handleGrabCtrlYaw);
         _settings.Pitch = Math.Clamp(
             _handleStartPitch + (ctrlPitch - _handleGrabCtrlPitch), -89, 89);
-        var (_, up, back) = BasisFromEuler(_settings.Yaw, _settings.Pitch, _settings.Roll);
-        // Only the depth amount uses the grab-time axis, so sideways
-        // movement cannot leak into depth when pitch changes; the drag
-        // plane itself keeps the current orientation so the handle stays
-        // under the cursor.
+        var (_, up, _) = BasisFromEuler(_settings.Yaw, _settings.Pitch, _settings.Roll);
+        // Drag plane keeps the grab-time orientation: with a plane that
+        // yaws/pitches along, swinging the controller sideways changed
+        // the ray intersection height and the overlay sank as it moved
+        // away from center.
         double depthShift = Dot(origin + _handleGrabControllerPos * -1, _handleStartBack);
         var planePoint = _handleStartCenter + _handleStartBack * depthShift;
-        if (!RayPlaneHit(origin, direction, planePoint, back, out var hit)) return;
+        if (!RayPlaneHit(origin, direction, planePoint, _handleStartBack, out var hit)) return;
         var center = hit + _handleGrabOffset + HandleOffsetFromCenter(up) * -1;
         // Enforce depth: the center's depth along the grab-time axis is
         // exactly the push/pull amount, so rotating (pitch/yaw) while
