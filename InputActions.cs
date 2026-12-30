@@ -14,6 +14,7 @@ internal sealed partial class MainForm
 {
     private ulong _actionSetHandle;
     private ulong _triggerActionHandle;
+    private ulong _triggerValueActionHandle;
     private ulong _gripActionHandle;
     private ulong _leftHandHandle;
     private ulong _rightHandHandle;
@@ -61,6 +62,9 @@ internal sealed partial class MainForm
             Log($"GetActionHandle(trigger) -> {err} handle={_triggerActionHandle}");
             if (err != EVRInputError.None) return;
 
+            err = OpenVR.Input.GetActionHandle("/actions/main/in/trigger_value", ref _triggerValueActionHandle);
+            Log($"GetActionHandle(trigger_value) -> {err} handle={_triggerValueActionHandle}");
+
             err = OpenVR.Input.GetActionHandle("/actions/main/in/grip", ref _gripActionHandle);
             Log($"GetActionHandle(grip) -> {err} handle={_gripActionHandle}");
 
@@ -81,6 +85,7 @@ internal sealed partial class MainForm
         {
           "actions": [
             { "name": "/actions/main/in/trigger", "type": "boolean", "requirement": "suggested" },
+            { "name": "/actions/main/in/trigger_value", "type": "vector1", "requirement": "suggested" },
             { "name": "/actions/main/in/grip", "type": "boolean", "requirement": "suggested" }
           ],
           "action_sets": [
@@ -97,6 +102,7 @@ internal sealed partial class MainForm
               "language_tag": "en_US",
               "/actions/main": "RealOverlay",
               "/actions/main/in/trigger": "Panel click",
+              "/actions/main/in/trigger_value": "Panel click (analog)",
               "/actions/main/in/grip": "Panel toggle (both grips)"
             }
           ]
@@ -120,6 +126,14 @@ internal sealed partial class MainForm
                     }
             """;
 
+        string AnalogSource(string hand) => $$"""
+                    {
+                      "inputs": { "pull": { "output": "/actions/main/in/trigger_value" } },
+                      "mode": "trigger",
+                      "path": "/user/hand/{{hand}}/input/trigger"
+                    }
+            """;
+
         string json = $$"""
         {
           "action_manifest_version": 0,
@@ -131,6 +145,8 @@ internal sealed partial class MainForm
               "sources": [
         {{Source("left", "trigger", "trigger")}},
         {{Source("right", "trigger", "trigger")}},
+        {{AnalogSource("left")}},
+        {{AnalogSource("right")}},
         {{Source("left", gripPath, "grip")}},
         {{Source("right", gripPath, "grip")}}
               ]
@@ -145,6 +161,16 @@ internal sealed partial class MainForm
         }
         """;
         File.WriteAllText(Path.Combine(dir, $"bindings_{controllerType}.json"), json);
+    }
+
+    /// <summary>Trigger counts as input only at 50% pull or more.</summary>
+    private bool ReadTriggerPulled(ulong restrictToDevice)
+    {
+        if (_triggerValueActionHandle == 0) return false;
+        var data = new InputAnalogActionData_t();
+        var err = OpenVR.Input.GetAnalogActionData(_triggerValueActionHandle, ref data,
+            (uint)Marshal.SizeOf<InputAnalogActionData_t>(), restrictToDevice);
+        return err == EVRInputError.None && data.bActive && data.x >= 0.5f;
     }
 
     private bool ReadDigitalAction(ulong actionHandle, ulong restrictToDevice)
@@ -264,7 +290,7 @@ internal sealed partial class MainForm
             _rayHitPoints[i] = hitPoint;
             var role = OpenVR.System.GetControllerRoleForTrackedDeviceIndex(i);
             ulong hand = role == ETrackedControllerRole.LeftHand ? _leftHandHandle : _rightHandHandle;
-            bool handTrigger = ReadDigitalAction(_triggerActionHandle, hand);
+            bool handTrigger = ReadTriggerPulled(hand);
             if (i == _pointerControllerIndex)
             {
                 stickyPoint = hitPoint;
@@ -307,8 +333,8 @@ internal sealed partial class MainForm
         {
             // Keep the trigger state current while off-panel: entering the
             // panel with the trigger already held must not count as a press.
-            bool anyTrigger = ReadDigitalAction(_triggerActionHandle, _leftHandHandle)
-                           || ReadDigitalAction(_triggerActionHandle, _rightHandHandle);
+            bool anyTrigger = ReadTriggerPulled(_leftHandHandle)
+                           || ReadTriggerPulled(_rightHandHandle);
             if (_actionDown && !anyTrigger && !_mouseDown)
                 HandlePointer(_pointerPx, down: false, up: true, held: false, fromGreen: true);
             _actionDown = anyTrigger;
