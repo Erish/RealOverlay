@@ -118,8 +118,11 @@ internal sealed class D3DOverlayTexture : IDisposable
 
             var texture = new Texture_t
             {
+                // DirectX would mean an ID3D11Texture2D* pointer; a DXGI
+                // shared handle must be tagged DXGISharedHandle or the
+                // compositor dereferences it as a pointer and crashes.
                 handle = _sharedHandle,
-                eType = ETextureType.DirectX,
+                eType = ETextureType.DXGISharedHandle,
                 eColorSpace = EColorSpace.Gamma
             };
             if (trace) MainForm.Log("d3d: calling SetOverlayTexture");
