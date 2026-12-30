@@ -243,17 +243,23 @@ internal sealed partial class MainForm
             var m = poses[i].mDeviceToAbsoluteTracking;
             var origin = new Vec3(m.m3, m.m7, m.m11);
             var direction = new Vec3(-m.m2, -m.m6, -m.m10).Normalized();
-            var prm = new VROverlayIntersectionParams_t
-            {
-                vSource = new HmdVector3_t { v0 = (float)origin.X, v1 = (float)origin.Y, v2 = (float)origin.Z },
-                vDirection = new HmdVector3_t { v0 = (float)direction.X, v1 = (float)direction.Y, v2 = (float)direction.Z },
-                eOrigin = ETrackingUniverseOrigin.TrackingUniverseStanding
-            };
-            var results = new VROverlayIntersectionResults_t();
-            if (!OpenVR.Overlay.ComputeOverlayIntersection(_handle, ref prm, ref results))
+            // Intersect the ray with the green-screen plane ourselves and
+            // express the hit directly in UI-element coordinates
+            // (1024x680 panel space, handle margin at negative y), so the
+            // pointer position matches the drawn elements exactly.
+            var (right, up, back) = BasisFromEuler(
+                _settings.Yaw, _settings.Pitch, _settings.Roll);
+            var center = new Vec3(_settings.PosX, _settings.PosY, _settings.PosZ);
+            if (!RayPlaneHit(origin, direction, center, back, out var hit))
                 continue;
-            var hitPoint = new PointF(results.vUVs.v0 * PanelTexW,
-                (1f - results.vUVs.v1) * CanvasPanelH - CanvasMargin);
+            var rel = hit + center * -1;
+            float panelX = (float)((Dot(rel, right) / _settings.Width + 0.5) * PanelTexW);
+            float panelY = (float)((0.5 - Dot(rel, up) / _settings.Height) * PanelTexH);
+            if (panelX < -80 || panelX > PanelTexW + 80 ||
+                panelY < -HandleMargin - 20 || panelY > PanelTexH + 80)
+                continue;
+            float hitDistance = (float)(hit + origin * -1).Length;
+            var hitPoint = new PointF(panelX, panelY);
             var role = OpenVR.System.GetControllerRoleForTrackedDeviceIndex(i);
             ulong hand = role == ETrackedControllerRole.LeftHand ? _leftHandHandle : _rightHandHandle;
             bool handTrigger = ReadDigitalAction(_triggerActionHandle, hand);
@@ -262,9 +268,9 @@ internal sealed partial class MainForm
                 stickyPoint = hitPoint;
                 stickyTrigger = handTrigger;
             }
-            if (results.fDistance >= bestDistance) continue;
+            if (hitDistance >= bestDistance) continue;
 
-            bestDistance = results.fDistance;
+            bestDistance = hitDistance;
             _lastRayControllerIndex = i;
             bestPoint = hitPoint;
             triggerDown = handTrigger;
