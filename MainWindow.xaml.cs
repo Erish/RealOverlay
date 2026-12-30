@@ -158,21 +158,50 @@ internal sealed partial class MainWindow
     private void OnBlueClick(object sender, RoutedEventArgs e) => SetColor(DrawingColor.FromArgb(0, 0, 255));
     private void OnMagentaClick(object sender, RoutedEventArgs e) => SetColor(DrawingColor.FromArgb(255, 0, 255));
 
-    private void OnCustomColorClick(object sender, RoutedEventArgs e)
+    // WinForms is not referenced (WPF+WinForms together breaks the build
+    // with duplicate .resources on SDK 9), so the custom color picker is
+    // the Win32 common dialog directly.
+    [StructLayout(LayoutKind.Sequential)]
+    private struct ChooseColor
     {
-        using var dlg = new System.Windows.Forms.ColorDialog
-        {
-            Color = DrawingColor.FromArgb(_settings.ColorArgb),
-            FullOpen = true
-        };
-        var owner = new Win32WindowOwner(new WindowInteropHelper(this).Handle);
-        if (dlg.ShowDialog(owner) == System.Windows.Forms.DialogResult.OK) SetColor(dlg.Color);
+        public int StructSize;
+        public IntPtr Owner;
+        public IntPtr Instance;
+        public int RgbResult;
+        public IntPtr CustomColors;
+        public int Flags;
+        public IntPtr CustData;
+        public IntPtr Hook;
+        public IntPtr TemplateName;
     }
 
-    private sealed class Win32WindowOwner : System.Windows.Forms.IWin32Window
+    [DllImport("comdlg32.dll", CharSet = CharSet.Auto)]
+    private static extern bool ChooseColorW(ref ChooseColor cc);
+
+    private static readonly int[] CustomColorBuffer = new int[16];
+
+    private void OnCustomColorClick(object sender, RoutedEventArgs e)
     {
-        public Win32WindowOwner(IntPtr handle) => Handle = handle;
-        public IntPtr Handle { get; }
+        var current = DrawingColor.FromArgb(_settings.ColorArgb);
+        var buffer = GCHandle.Alloc(CustomColorBuffer, GCHandleType.Pinned);
+        try
+        {
+            var cc = new ChooseColor
+            {
+                StructSize = Marshal.SizeOf<ChooseColor>(),
+                Owner = new WindowInteropHelper(this).Handle,
+                RgbResult = current.R | (current.G << 8) | (current.B << 16),
+                CustomColors = buffer.AddrOfPinnedObject(),
+                Flags = 0x00000001 | 0x00000002 // CC_RGBINIT | CC_FULLOPEN
+            };
+            if (ChooseColorW(ref cc))
+                SetColor(DrawingColor.FromArgb(
+                    cc.RgbResult & 0xFF, (cc.RgbResult >> 8) & 0xFF, (cc.RgbResult >> 16) & 0xFF));
+        }
+        finally
+        {
+            buffer.Free();
+        }
     }
 
     private void OnPlaceClick(object sender, RoutedEventArgs e) => PlaceInFront(show: true);
