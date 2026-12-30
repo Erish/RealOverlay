@@ -1,3 +1,19 @@
+<!--
+  MainWindow.xaml ― デスクトップ側 GUI のレイアウト定義
+  役割: 形状・配置・微調整の入力欄と操作ボタン、ステータス表示を並べるだけ。
+        実際の処理は MainWindow.xaml.cs（partial class MainWindow）側にある。
+  約束事:
+    ・x:Class / x:ClassModifier はコード側の internal partial class MainWindow と
+      一致させること。xmlns:local は NumericBox（MainWindow.xaml.cs）を指す。
+    ・x:Name の付いたコントロールはコード側のフィールドになる。名前を変えると
+      MainWindow.xaml.cs だけでなく VrControlPanel.cs の参照
+      （ToggleButton / PanelButton など）も壊れる。
+    ・NumericBox の Minimum / Maximum / Step / Decimals が実質の入力範囲。
+      VR内UI側のスライダー範囲（VrControlPanel.cs の SliderInfo）や
+      Settings の既定値と大きく食い違うと、片方で設定した値が
+      もう片方でクランプされて跳ねるので、変更時は両方を確認すること。
+    ・Click のハンドラ名は MainWindow.xaml.cs のメソッド名と対応する。
+-->
 <Window x:Class="RealOverlay.MainWindow"
         x:ClassModifier="internal"
         xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
@@ -6,6 +22,8 @@
         Title="RealOverlay - SteamVR グリーンバック"
         Width="540" Height="740" MinWidth="500" MinHeight="640"
         FontFamily="Yu Gothic UI" FontSize="13">
+    <!-- 共通スタイル: グループ枠の余白、数値入力の大きさ、行ラベル/単位/行レイアウト。
+         NumericBox の幅96が標準で、微調整欄だけ個別に82へ上書きしている。 -->
     <Window.Resources>
         <Style TargetType="GroupBox">
             <Setter Property="Margin" Value="0,4,0,4"/>
@@ -31,9 +49,16 @@
         </Style>
     </Window.Resources>
 
+    <!-- 本体は縦積みレイアウト。ウィンドウを狭めても崩れないよう
+         MinWidth / MinHeight で下限を決めている。 -->
     <StackPanel Margin="10">
+        <!-- ステータス表示。接続状態やエラーの案内がここに出る（SetStatus）。
+             2行分の高さを固定し、文言の長さで下のレイアウトが動かないようにする。 -->
         <TextBlock x:Name="StatusText" Height="42" Padding="4,6,4,0" TextWrapping="Wrap"/>
 
+        <!-- 形状: 面の物理サイズ（m）、不透明度、クロマキー色。
+             幅/高さの変更は VR側テクスチャ再描画、不透明度はアルファ更新のみ、
+             色はプリセット3色＋カスタム（comdlg32 ダイアログ）。 -->
         <GroupBox Header="形状">
             <StackPanel>
                 <StackPanel Style="{StaticResource Row}">
@@ -63,6 +88,9 @@
             </StackPanel>
         </GroupBox>
 
+        <!-- 配置: 「正面に配置」のパラメータ（距離・左右/上下オフセット・垂直化）と
+             主要操作ボタン。ここを変えても配置済みの面は即座には動かず、
+             次に配置し直したときに効く。 -->
         <GroupBox Header="配置">
             <StackPanel>
                 <StackPanel Style="{StaticResource Row}">
@@ -82,6 +110,8 @@
                 </StackPanel>
                 <CheckBox x:Name="UprightCheck" Content="垂直に立てる（頭の傾きに合わせない）"
                           Margin="0,2,0,2"/>
+                <!-- 主要操作: 正面に配置 / 表示切替 / VR設定UI切替 / SteamVR 再接続。
+                     ToggleButton と PanelButton の文言は状態に応じてコード側が書き換える。 -->
                 <StackPanel Orientation="Horizontal" Margin="0,6,0,0">
                     <Button Content="正面に配置" Width="130" Height="34" Click="OnPlaceClick"/>
                     <Button x:Name="ToggleButton" Content="表示する" Width="130" Height="34"
@@ -94,6 +124,10 @@
             </StackPanel>
         </GroupBox>
 
+        <!-- 微調整: Standing 原点基準の絶対座標（面中心の位置XYZ）と回転（度）。
+             ここを触ると即座に面が動き、配置済みとして扱われる。
+             座標系は X=右、Y=上、Z=手前。回転の合成順序は Program.cs の
+             BasisFromEuler が定義する。 -->
         <GroupBox Header="微調整（空間座標・Standing 原点）">
             <StackPanel>
                 <StackPanel Style="{StaticResource Row}">
@@ -113,6 +147,8 @@
             </StackPanel>
         </GroupBox>
 
+        <!-- フッターの使い方メモ。ホットキー一覧は MainWindow.xaml.cs の登録内容と
+             一致させること（Ctrl+Alt+G/R/C）。改行は文字参照で埋め込んでいる。 -->
         <TextBlock Padding="4,8,4,0" TextWrapping="Wrap"
                    Text="配置後は SteamVR 空間（Standing 原点）に固定され、頭を回転・移動しても動きません。&#x0a;SteamVR内パネル: コントローラーを向けてトリガーで操作（ダッシュボードにも表示）&#x0a;ホットキー: Ctrl+Alt+G 表示/非表示、Ctrl+Alt+R 正面に再配置、Ctrl+Alt+C VRパネル&#x0a;Virtual Desktop 側でパススルーのクロマキー色をこの色に合わせてください。"/>
     </StackPanel>
