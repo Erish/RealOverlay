@@ -575,13 +575,18 @@ internal sealed partial class MainForm
             var point = new PointF(mx, fromGreen
                 ? (texH - my) / texH * CanvasPanelH - CanvasMargin
                 : (texH - my) / texH * PanelTexH);
-            if (fromGreen && _settingsUiVisible &&
+            // Click edges come from mouse events (the trigger action does
+            // not update while the laser owns input), but the position
+            // comes from the controller ray: mouse-event coordinates do
+            // not match the visual pointer, which broke border/handle
+            // grabbing while large buttons still worked.
+            if (fromGreen && _settingsUiVisible && _pointerPx is { } rayPoint &&
                 (DateTime.Now - _lastRayHitAt).TotalMilliseconds < 300)
-                continue;
+                point = rayPoint;
             bool down = type == EVREventType.VREvent_MouseButtonDown && !_mouseDown;
             bool up = type == EVREventType.VREvent_MouseButtonUp;
             _lastMouseEventAt = DateTime.Now;
-            if (down) Log($"mouse down at {point} handle={handle}");
+            if (down) Log($"mouse down at {point} button={vrEvent.data.mouse.button} handle={handle}");
             if (up) Log($"mouse up at {point} handle={handle}");
             HandlePointer(point,
                 down: down && !_actionDown,
