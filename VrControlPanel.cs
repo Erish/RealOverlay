@@ -63,6 +63,7 @@ internal sealed partial class MainForm
     private Vec3 _handleGrabControllerPos;
     private Vec3 _handleStartCenter;
     private PointF _handleStartPoint;
+    private Vec3 _handleGrabOffset; // handle center minus pointer hit point at grab
 
     private sealed record PanelElement(string Id, RectangleF Rect, string Label, bool IsSlider = false);
 
@@ -677,6 +678,14 @@ internal sealed partial class MainForm
                 }
             }
         }
+        _handleGrabOffset = new Vec3(0, 0, 0);
+        if (TryGetControllerRay(_handleControllerIndex, out var rayOrigin, out var rayDir))
+        {
+            var (_, up0, back0) = BasisFromEuler(_settings.Yaw, _settings.Pitch, _settings.Roll);
+            var handleCenter = _handleStartCenter + HandleOffsetFromCenter(up0);
+            if (RayPlaneHit(rayOrigin, rayDir, _handleStartCenter, back0, out var hit))
+                _handleGrabOffset = handleCenter + hit * -1;
+        }
         Log($"handle drag start controller={_handleControllerIndex}");
         RedrawUi(force: true);
     }
@@ -694,16 +703,55 @@ internal sealed partial class MainForm
         return true;
     }
 
+    private bool TryGetControllerRay(uint index, out Vec3 origin, out Vec3 direction)
+    {
+        origin = new Vec3(0, 0, 0);
+        direction = new Vec3(0, 0, -1);
+        if (index >= OpenVR.k_unMaxTrackedDeviceCount) return false;
+        var poses = new TrackedDevicePose_t[OpenVR.k_unMaxTrackedDeviceCount];
+        OpenVR.System.GetDeviceToAbsoluteTrackingPose(
+            ETrackingUniverseOrigin.TrackingUniverseStanding, 0f, poses);
+        if (!poses[index].bPoseIsValid) return false;
+        var m = poses[index].mDeviceToAbsoluteTracking;
+        origin = new Vec3(m.m3, m.m7, m.m11);
+        direction = new Vec3(-m.m2, -m.m6, -m.m10).Normalized();
+        return true;
+    }
+
+    private Vec3 HandleOffsetFromCenter(Vec3 up) =>
+        up * ((PanelTexH / 2.0 - (HandleRect.Y + HandleRect.Height / 2.0))
+              / PanelTexH * _settings.Height);
+
+    private static double Dot(Vec3 a, Vec3 b) => a.X * b.X + a.Y * b.Y + a.Z * b.Z;
+
+    private static bool RayPlaneHit(Vec3 origin, Vec3 direction,
+        Vec3 planePoint, Vec3 planeNormal, out Vec3 hit)
+    {
+        hit = planePoint;
+        double denom = Dot(direction, planeNormal);
+        if (Math.Abs(denom) < 1e-6) return false;
+        double t = Dot(planePoint + origin * -1, planeNormal) / denom;
+        if (t < 0) return false;
+        hit = origin + direction * t;
+        return true;
+    }
+
     /// <summary>
-    /// While the handle is held the green screen follows the controller's
-    /// movement 1:1 in all axes: sideways/up-down moves it in its plane,
-    /// pushing the controller forward moves it away, pulling back brings
-    /// it closer.
+    /// While the handle is held it follows the controller's pointer (laser)
+    /// position: the grab point stays under the laser as the controller
+    /// rotates/moves. Pushing the controller forward still moves the green
+    /// screen away and pulling back brings it closer, by shifting the
+    /// drag plane along its normal.
     /// </summary>
     private void ApplyHandlePoseDrag()
     {
-        if (!TryGetControllerPos(_handleControllerIndex, out var pos)) return;
-        var center = _handleStartCenter + (pos + _handleGrabControllerPos * -1);
+        if (!TryGetControllerRay(_handleControllerIndex, out var origin, out var direction))
+            return;
+        var (_, up, back) = BasisFromEuler(_settings.Yaw, _settings.Pitch, _settings.Roll);
+        double depthShift = Dot(origin + _handleGrabControllerPos * -1, back);
+        var planePoint = _handleStartCenter + back * depthShift;
+        if (!RayPlaneHit(origin, direction, planePoint, back, out var hit)) return;
+        var center = hit + _handleGrabOffset + HandleOffsetFromCenter(up) * -1;
         if (Math.Abs(center.X - _settings.PosX) < 0.001 &&
             Math.Abs(center.Y - _settings.PosY) < 0.001 &&
             Math.Abs(center.Z - _settings.PosZ) < 0.001)
