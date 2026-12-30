@@ -43,6 +43,8 @@ internal sealed partial class MainForm
     private bool _dashboardWasVisible;
     private bool _greenTextureDirty;
     private int _rawUploadCount;
+    private float _lastWidthMeters = -1f;
+    private int _lastMouseScaleH = -1;
 
     // border-drag resize state
     private bool _resizing;
@@ -229,9 +231,15 @@ internal sealed partial class MainForm
     private void RedrawUi(bool force = false, bool deferUpload = false)
     {
         if (!_connected) return;
-        OpenVR.Overlay.SetOverlayWidthInMeters(_handle, (float)_settings.Width);
-        if (deferUpload)
+        if (Math.Abs(_lastWidthMeters - (float)_settings.Width) > 0.0001f)
         {
+            _lastWidthMeters = (float)_settings.Width;
+            OpenVR.Overlay.SetOverlayWidthInMeters(_handle, _lastWidthMeters);
+        }
+        if (deferUpload || (!force && _dragSliderId != null))
+        {
+            // During a slider drag the physical size/position follows live
+            // and the texture (with its value labels) updates once on release.
             _greenTextureDirty = true;
             return;
         }
@@ -243,7 +251,7 @@ internal sealed partial class MainForm
             _settingsUiVisible, _visible, _settings.Circle, _settings.Upright,
             _settings.Width.ToString("F2"), _settings.Height.ToString("F2"),
             _settings.Distance.ToString("F2"), _settings.AlphaPercent.ToString("F0"),
-            _settings.ColorArgb, _greenTexH, _hoverId ?? "", _heldButtonId ?? "");
+            _settings.ColorArgb, _greenTexH);
         if (!force && signature == _lastUiSignature) return;
         if (!force && (DateTime.Now - _lastUiUploadAt).TotalMilliseconds < 120)
         {
@@ -290,8 +298,12 @@ internal sealed partial class MainForm
             }
             var rgba = BitmapToRgba(bitmap);
             UploadRaw(_handle, rgba, PanelTexW, _greenTexH);
-            var scale = new HmdVector2_t { v0 = PanelTexW, v1 = _greenTexH };
-            OpenVR.Overlay.SetOverlayMouseScale(_handle, ref scale);
+            if (_lastMouseScaleH != _greenTexH)
+            {
+                _lastMouseScaleH = _greenTexH;
+                var scale = new HmdVector2_t { v0 = PanelTexW, v1 = _greenTexH };
+                OpenVR.Overlay.SetOverlayMouseScale(_handle, ref scale);
+            }
         }
 
         // Dashboard copy (plain UI on dark background).
@@ -324,7 +336,7 @@ internal sealed partial class MainForm
 
     private void DrawHandle(Graphics g)
     {
-        bool active = _draggingHandle || _hoverId == "handle";
+        bool active = _draggingHandle;
         using var bg = new SolidBrush(active
             ? Color.FromArgb(255, 0, 150, 180)
             : Color.FromArgb(230, 38, 52, 72));
@@ -360,7 +372,7 @@ internal sealed partial class MainForm
 
         foreach (var el in PanelElements())
         {
-            bool hover = el.Id == _hoverId;
+            bool hover = false;
             if (el.IsSlider)
             {
                 var (min, max, value, text) = SliderInfo(el.Id);
@@ -578,6 +590,7 @@ internal sealed partial class MainForm
             {
                 _draggingHandle = false;
                 Log($"handle move end pos=({_settings.PosX:F2},{_settings.PosY:F2},{_settings.PosZ:F2})");
+                RedrawUi(force: true);
             }
             if (_greenTextureDirty) RedrawUi(force: true);
             SaveSettings();
@@ -770,7 +783,7 @@ internal sealed partial class MainForm
         }
         SyncDesktopControls();
         SaveSettings();
-        RedrawUi(force: true);
+        RedrawUi();
     }
 
     private void Nudge(string direction)
