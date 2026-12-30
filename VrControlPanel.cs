@@ -41,6 +41,7 @@ internal sealed partial class MainForm
     private DateTime _lastUiUploadAt = DateTime.MinValue;
     private bool _uiRedrawPending;
     private bool _dashboardWasVisible;
+    private bool _hiddenForDashboard;
     private bool _greenTextureDirty;
     private int _rawUploadCount;
     private float _lastWidthMeters = -1f;
@@ -88,7 +89,7 @@ internal sealed partial class MainForm
             new("place", new RectangleF(362, 84, 300, 64), "正面に配置"),
             new("shape", new RectangleF(684, 84, 300, 64), _settings.Circle ? "形: 円形" : "形: 四角"),
         };
-        string[] sliders = { "width", "height", "distance", "alpha" };
+        string[] sliders = { "distance", "alpha" };
         for (int i = 0; i < sliders.Length; i++)
             list.Add(new PanelElement(sliders[i], new RectangleF(220, 168 + i * 58, 600, 44), sliders[i], IsSlider: true));
 
@@ -98,9 +99,9 @@ internal sealed partial class MainForm
         string[] colorLabels = { "緑", "青", "マゼンタ" };
         for (int i = 0; i < colors.Length; i++)
             list.Add(new PanelElement(colors[i],
-                new RectangleF(40 + i * 322, 536, 300, 56), colorLabels[i]));
+                new RectangleF(40 + i * 322, 500, 300, 64), colorLabels[i]));
 
-        list.Add(new PanelElement("panel-close", new RectangleF(40, 604, 944, 56), "設定を閉じる"));
+        list.Add(new PanelElement("panel-close", new RectangleF(40, 584, 944, 64), "設定を閉じる"));
         return list;
     }
 
@@ -418,7 +419,7 @@ internal sealed partial class MainForm
             "・位置の微調整（XYZ / Yaw / Pitch / Roll / 垂直配置）はデスクトップGUIから",
         };
         for (int i = 0; i < help.Length; i++)
-            g.DrawString(help[i], smallFont, gray, 40, 402 + i * 32);
+            g.DrawString(help[i], smallFont, gray, 40, 300 + i * 32);
 
         foreach (var el in PanelElements())
         {
@@ -516,6 +517,22 @@ internal sealed partial class MainForm
             bool dashboardVisible = OpenVR.Overlay.IsDashboardVisible();
             if (dashboardVisible && !_dashboardWasVisible) RedrawUi(force: true);
             _dashboardWasVisible = dashboardVisible;
+            // Sort order alone does not keep a world overlay behind the
+            // SteamVR dashboard (it occludes by depth when closer), so
+            // hide the green screen while the dashboard is open and
+            // restore it when the dashboard closes.
+            if (dashboardVisible && _visible && !_hiddenForDashboard)
+            {
+                OpenVR.Overlay.HideOverlay(_handle);
+                _hiddenForDashboard = true;
+                Log("dashboard open -> green hidden");
+            }
+            else if (!dashboardVisible && _hiddenForDashboard)
+            {
+                _hiddenForDashboard = false;
+                if (_visible) OpenVR.Overlay.ShowOverlay(_handle);
+                Log("dashboard closed -> green restored");
+            }
             if (_uiRedrawPending) RedrawUi();
             if (_settingsUiVisible) PollOverlayMouseEvents(_handle, fromGreen: true);
             PollOverlayMouseEvents(_dashboardHandle, fromGreen: false);
