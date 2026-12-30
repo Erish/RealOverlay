@@ -910,14 +910,15 @@ internal sealed partial class MainForm
         // turned sideways drags into push/pull (left hand especially).
         double depthShift = 0;
         var center = new Vec3(_settings.PosX, _settings.PosY, _settings.PosZ);
-        if (_rayHitPoints.TryGetValue(_handleControllerIndex, out var mp))
+        // Native pointer world point: intersect the operating
+        // controller's ray with the drag-start plane directly (the
+        // recorded hit points stop updating once the pointer leaves
+        // the panel bounds, which froze left-hand drags).
+        if (RayPlaneHit(origin, direction, _handleStartCenter, _handleStartBack, out var hit))
         {
-            var (right, up, _) = BasisFromEuler(_settings.Yaw, _settings.Pitch, _settings.Roll);
-            double localX = (mp.X / PanelTexW - 0.5) * _settings.Width;
-            double localY = (0.5 - mp.Y / PanelTexH) * _settings.Height;
-            var pointerWorld = center + right * localX + up * localY;
+            var (_, up, _) = BasisFromEuler(_settings.Yaw, _settings.Pitch, _settings.Roll);
             var handleWorld = center + HandleOffsetFromCenter(up);
-            center += pointerWorld + handleWorld * -1;
+            center += hit + handleWorld * -1;
         }
         double centerDepth = Dot(center + _handleStartCenter * -1, _handleStartBack);
         center += _handleStartBack * (depthShift - centerDepth);
