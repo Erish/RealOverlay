@@ -905,7 +905,10 @@ internal sealed partial class MainForm
         // coordinates (no mouse-event coordinates), converted to a world
         // point on the overlay, moving the center so the handle stays
         // under that point.
-        double depthShift = Dot(origin + _handleGrabControllerPos * -1, _handleStartBack);
+        // No depth from controller position: swinging the controller
+        // moves its origin along an arc, which leaked into depth and
+        // turned sideways drags into push/pull (left hand especially).
+        double depthShift = 0;
         var center = new Vec3(_settings.PosX, _settings.PosY, _settings.PosZ);
         if (_rayHitPoints.TryGetValue(_handleControllerIndex, out var mp))
         {
