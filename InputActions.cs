@@ -228,6 +228,7 @@ internal sealed partial class MainForm
         OpenVR.System.GetDeviceToAbsoluteTrackingPose(
             ETrackingUniverseOrigin.TrackingUniverseStanding, 0f, poses);
 
+        _rayHitPoints.Clear();
         PointF? bestPoint = null;
         float bestScore = float.MaxValue;
         bool triggerDown = false;
@@ -260,6 +261,7 @@ internal sealed partial class MainForm
                 continue;
             float hitDistance = (float)(hit + origin * -1).Length;
             var hitPoint = new PointF(panelX, panelY);
+            _rayHitPoints[i] = hitPoint;
             var role = OpenVR.System.GetControllerRoleForTrackedDeviceIndex(i);
             ulong hand = role == ETrackedControllerRole.LeftHand ? _leftHandHandle : _rightHandHandle;
             bool handTrigger = ReadDigitalAction(_triggerActionHandle, hand);

@@ -32,6 +32,7 @@ internal sealed partial class MainForm
 
     private PointF? _pointerPx;
     private PointF? _lastMousePoint;
+    private readonly Dictionary<uint, PointF> _rayHitPoints = new();
     private string? _hoverId;
     private string? _dragSliderId;
     private string? _heldButtonId;
@@ -582,7 +583,19 @@ internal sealed partial class MainForm
             // not match the visual pointer, which broke border/handle
             // grabbing while large buttons still worked.
             if (fromGreen) _lastMousePoint = point;
-            if (fromGreen && _settingsUiVisible && _pointerPx is { } rayPoint &&
+            if (fromGreen && _settingsUiVisible && _rayHitPoints.Count > 0 &&
+                (DateTime.Now - _lastRayHitAt).TotalMilliseconds < 300)
+            {
+                // The laser hand is the one whose ray point is closest to
+                // the mouse point; use its exact ray point and controller
+                // so border/handle drags track the operating hand.
+                var nearest = _rayHitPoints.OrderBy(kv =>
+                    Math.Abs(kv.Value.X - point.X) + Math.Abs(kv.Value.Y - point.Y)).First();
+                _lastRayControllerIndex = nearest.Key;
+                _pointerControllerIndex = nearest.Key;
+                point = nearest.Value;
+            }
+            else if (fromGreen && _settingsUiVisible && _pointerPx is { } rayPoint &&
                 (DateTime.Now - _lastRayHitAt).TotalMilliseconds < 300)
                 point = rayPoint;
             bool down = type == EVREventType.VREvent_MouseButtonDown && !_mouseDown;
