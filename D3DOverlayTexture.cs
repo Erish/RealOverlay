@@ -1,3 +1,4 @@
+using System;
 using Valve.VR;
 using Vortice.Direct3D;
 using Vortice.Direct3D11;
@@ -33,17 +34,17 @@ internal sealed class D3DOverlayTexture : IDisposable
         if (_deviceFailed) return false;
         try
         {
-            MainForm.Log("d3d: creating device");
+            MainWindow.Log("d3d: creating device");
             _device = D3D11.D3D11CreateDevice(
                 DriverType.Hardware, DeviceCreationFlags.BgraSupport,
                 FeatureLevel.Level_11_0);
             _context = _device.ImmediateContext;
-            MainForm.Log("d3d: device created");
+            MainWindow.Log("d3d: device created");
             return true;
         }
         catch (Exception ex)
         {
-            MainForm.Log($"d3d: device creation failed: {ex.GetType().Name}: {ex.Message}");
+            MainWindow.Log($"d3d: device creation failed: {ex.GetType().Name}: {ex.Message}");
             _deviceFailed = true;
             return false;
         }
@@ -61,7 +62,7 @@ internal sealed class D3DOverlayTexture : IDisposable
         {
             if (_texture == null || _width != width || _height != height)
             {
-                MainForm.Log($"d3d: creating shared texture {width}x{height}");
+                MainWindow.Log($"d3d: creating shared texture {width}x{height}");
                 _texture?.Dispose();
                 _staging?.Dispose();
                 _staging = _device!.CreateTexture2D(new Texture2DDescription
@@ -94,12 +95,12 @@ internal sealed class D3DOverlayTexture : IDisposable
                 _sharedHandle = resource.SharedHandle;
                 _width = width;
                 _height = height;
-                MainForm.Log($"d3d: shared handle={_sharedHandle}");
+                MainWindow.Log($"d3d: shared handle={_sharedHandle}");
                 if (_sharedHandle == IntPtr.Zero) return false;
             }
 
             bool trace = !_loggedFirstUpload;
-            if (trace) MainForm.Log("d3d: mapping staging texture");
+            if (trace) MainWindow.Log("d3d: mapping staging texture");
             var mapped = _context!.Map(_staging!, 0, MapMode.Write, Vortice.Direct3D11.MapFlags.None);
             try
             {
@@ -112,7 +113,7 @@ internal sealed class D3DOverlayTexture : IDisposable
             {
                 _context.Unmap(_staging!, 0);
             }
-            if (trace) MainForm.Log("d3d: copying staging to shared texture");
+            if (trace) MainWindow.Log("d3d: copying staging to shared texture");
             _context.CopyResource(_texture, _staging);
             _context.Flush();
 
@@ -125,17 +126,17 @@ internal sealed class D3DOverlayTexture : IDisposable
                 eType = ETextureType.DXGISharedHandle,
                 eColorSpace = EColorSpace.Gamma
             };
-            if (trace) MainForm.Log("d3d: calling SetOverlayTexture");
+            if (trace) MainWindow.Log("d3d: calling SetOverlayTexture");
             var err = OpenVR.Overlay.SetOverlayTexture(overlayHandle, ref texture);
-            if (trace) MainForm.Log($"d3d: SetOverlayTexture -> {err}");
+            if (trace) MainWindow.Log($"d3d: SetOverlayTexture -> {err}");
             _loggedFirstUpload = true;
             if (err != EVROverlayError.None)
-                MainForm.Log($"d3d: SetOverlayTexture -> {err}");
+                MainWindow.Log($"d3d: SetOverlayTexture -> {err}");
             return err == EVROverlayError.None;
         }
         catch (Exception ex)
         {
-            MainForm.Log($"d3d: upload failed: {ex.GetType().Name}: {ex.Message}");
+            MainWindow.Log($"d3d: upload failed: {ex.GetType().Name}: {ex.Message}");
             return false;
         }
     }

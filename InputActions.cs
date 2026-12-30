@@ -1,3 +1,6 @@
+using System;
+using System.Drawing;
+using System.IO;
 using System.Runtime.InteropServices;
 using Valve.VR;
 
@@ -10,7 +13,7 @@ namespace RealOverlay;
 /// accepts either path: ray intersection gives the pointer position and
 /// the trigger action gives the click.
 /// </summary>
-internal sealed partial class MainForm
+internal sealed partial class MainWindow
 {
     private ulong _actionSetHandle;
     private ulong _triggerActionHandle;

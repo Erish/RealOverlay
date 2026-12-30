@@ -1,5 +1,9 @@
+using System;
+using System.IO;
 using System.Runtime.InteropServices;
 using System.Text.Json;
+using System.Threading;
+using System.Windows;
 using Valve.VR;
 
 namespace RealOverlay;
@@ -15,15 +19,15 @@ internal static class Program
         if (!createdNew)
         {
             MessageBox.Show("RealOverlay は既に起動しています。既存のウインドウを使ってください。",
-                "RealOverlay", MessageBoxButtons.OK, MessageBoxIcon.Information);
+                "RealOverlay", MessageBoxButton.OK, MessageBoxImage.Information);
             return;
         }
-        ApplicationConfiguration.Initialize();
         AppDomain.CurrentDomain.UnhandledException += (_, e) =>
-            MainForm.Log($"unhandled exception: {e.ExceptionObject}");
-        Application.ThreadException += (_, e) =>
-            MainForm.Log($"thread exception: {e.Exception}");
-        Application.Run(new MainForm());
+            MainWindow.Log($"unhandled exception: {e.ExceptionObject}");
+        var app = new Application();
+        app.DispatcherUnhandledException += (_, e) =>
+            MainWindow.Log($"thread exception: {e.Exception}");
+        app.Run(new MainWindow());
     }
 }
 
@@ -67,269 +71,19 @@ internal sealed class Settings
     public bool PanelVisible { get; set; } = true;
 }
 
-internal sealed partial class MainForm : Form
+internal sealed partial class MainWindow
 {
     private const string OverlayKey = "erish.realoverlay.greenscreen";
     private const string OverlayName = "RealOverlay Green Screen";
 
     private readonly Settings _settings = LoadSettings();
-    private readonly Label _status = new() { AutoSize = false, Height = 42, Dock = DockStyle.Top, Padding = new Padding(4, 6, 4, 0) };
-    private readonly Panel _colorPreview = new() { Width = 44, Height = 24, BorderStyle = BorderStyle.FixedSingle };
-    private readonly CheckBox _upright = new() { Text = "垂直に立てる（頭の傾きに合わせない）", AutoSize = true };
-    private readonly Button _toggleButton = new() { Text = "表示する", Width = 130, Height = 34 };
-    private readonly Button _panelButton = new() { Text = "VR設定UI表示", Width = 110, Height = 34 };
-    private readonly System.Windows.Forms.Timer _eventTimer = new() { Interval = 100 };
-
-    private NumericUpDown _width = null!, _height = null!, _alpha = null!;
-    private NumericUpDown _distance = null!, _rightOffset = null!, _upOffset = null!;
-    private NumericUpDown _posX = null!, _posY = null!, _posZ = null!;
-    private NumericUpDown _yaw = null!, _pitch = null!, _roll = null!;
 
     private bool _connected;
     private bool _visible;
     private bool _suppress;
     private ulong _handle = OpenVR.k_ulOverlayHandleInvalid;
 
-    [DllImport("user32.dll")]
-    private static extern bool RegisterHotKey(IntPtr hWnd, int id, uint fsModifiers, uint vk);
-    [DllImport("user32.dll")]
-    private static extern bool UnregisterHotKey(IntPtr hWnd, int id);
-    private const uint ModAlt = 0x0001, ModControl = 0x0002;
-    private const int HotkeyToggle = 1, HotkeyPlace = 2, HotkeyPanel = 3;
-
-    public MainForm()
-    {
-        Text = "RealOverlay - SteamVR グリーンバック";
-        ClientSize = new Size(540, 740);
-        MinimumSize = new Size(500, 640);
-        Font = new Font("Yu Gothic UI", 10f);
-
-        var root = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 1, Padding = new Padding(10) };
-        root.Controls.Add(_status);
-        root.Controls.Add(BuildShapeGroup());
-        root.Controls.Add(BuildPlacementGroup());
-        root.Controls.Add(BuildFineGroup());
-        root.Controls.Add(new Label
-        {
-            AutoSize = true,
-            Padding = new Padding(4, 8, 4, 0),
-            Text = "配置後は SteamVR 空間（Standing 原点）に固定され、頭を回転・移動しても動きません。\n" +
-                   "SteamVR内パネル: コントローラーを向けてトリガーで操作（ダッシュボードにも表示）\n" +
-                   "ホットキー: Ctrl+Alt+G 表示/非表示、Ctrl+Alt+R 正面に再配置、Ctrl+Alt+C VRパネル\n" +
-                   "Virtual Desktop 側でパススルーのクロマキー色をこの色に合わせてください。"
-        });
-        Controls.Add(root);
-
-        ApplySettingsToControls();
-        WireEvents();
-
-        _eventTimer.Tick += (_, _) => PollEvents();
-        Shown += (_, _) =>
-        {
-            RegisterHotKey(Handle, HotkeyToggle, ModControl | ModAlt, (uint)Keys.G);
-            RegisterHotKey(Handle, HotkeyPlace, ModControl | ModAlt, (uint)Keys.R);
-            RegisterHotKey(Handle, HotkeyPanel, ModControl | ModAlt, (uint)Keys.C);
-            Connect();
-            _eventTimer.Start();
-            _vrTimer.Start();
-        };
-        FormClosing += (_, _) =>
-        {
-            SaveSettings();
-            UnregisterHotKey(Handle, HotkeyToggle);
-            UnregisterHotKey(Handle, HotkeyPlace);
-            UnregisterHotKey(Handle, HotkeyPanel);
-            Disconnect();
-        };
-    }
-
-    // ---------- UI construction ----------
-
-    private static NumericUpDown Num(double min, double max, double step, int decimals) => new()
-    {
-        Minimum = (decimal)min,
-        Maximum = (decimal)max,
-        Increment = (decimal)step,
-        DecimalPlaces = decimals,
-        Width = 96
-    };
-
-    private static Control Row(string label, Control control, string unit = "")
-    {
-        var panel = new FlowLayoutPanel { AutoSize = true, WrapContents = false, Margin = new Padding(0, 2, 0, 2) };
-        panel.Controls.Add(new Label { Text = label, Width = 150, TextAlign = ContentAlignment.MiddleLeft, Height = 26 });
-        panel.Controls.Add(control);
-        if (unit.Length > 0)
-            panel.Controls.Add(new Label { Text = unit, AutoSize = true, TextAlign = ContentAlignment.MiddleLeft, Height = 26 });
-        return panel;
-    }
-
-    private GroupBox BuildShapeGroup()
-    {
-        var group = new GroupBox { Text = "形状", Dock = DockStyle.Top, AutoSize = true, Padding = new Padding(10, 6, 10, 10) };
-        var flow = new FlowLayoutPanel { Dock = DockStyle.Fill, FlowDirection = FlowDirection.TopDown, AutoSize = true, WrapContents = false };
-
-        _width = Num(0.05, 20, 0.05, 2);
-        _height = Num(0.05, 20, 0.05, 2);
-        _alpha = Num(5, 100, 5, 0);
-        flow.Controls.Add(Row("幅", _width, "m"));
-        flow.Controls.Add(Row("高さ", _height, "m"));
-        flow.Controls.Add(Row("不透明度", _alpha, "%（クロマキーは 100% 推奨）"));
-
-        var colorRow = new FlowLayoutPanel { AutoSize = true, WrapContents = false };
-        colorRow.Controls.Add(new Label { Text = "色", Width = 150, Height = 26, TextAlign = ContentAlignment.MiddleLeft });
-        colorRow.Controls.Add(_colorPreview);
-        foreach (var (name, color) in new[] { ("緑", Color.FromArgb(0, 255, 0)), ("青", Color.FromArgb(0, 0, 255)), ("マゼンタ", Color.FromArgb(255, 0, 255)) })
-        {
-            var b = new Button { Text = name, Width = 64, Height = 26 };
-            b.Click += (_, _) => SetColor(color);
-            colorRow.Controls.Add(b);
-        }
-        var custom = new Button { Text = "カスタム…", Width = 88, Height = 26 };
-        custom.Click += (_, _) =>
-        {
-            using var dlg = new ColorDialog { Color = Color.FromArgb(_settings.ColorArgb), FullOpen = true };
-            if (dlg.ShowDialog(this) == DialogResult.OK) SetColor(dlg.Color);
-        };
-        colorRow.Controls.Add(custom);
-        flow.Controls.Add(colorRow);
-
-        group.Controls.Add(flow);
-        return group;
-    }
-
-    private GroupBox BuildPlacementGroup()
-    {
-        var group = new GroupBox { Text = "配置", Dock = DockStyle.Top, AutoSize = true, Padding = new Padding(10, 6, 10, 10) };
-        var flow = new FlowLayoutPanel { Dock = DockStyle.Fill, FlowDirection = FlowDirection.TopDown, AutoSize = true, WrapContents = false };
-
-        _distance = Num(0.2, 20, 0.1, 2);
-        _rightOffset = Num(-10, 10, 0.05, 2);
-        _upOffset = Num(-5, 5, 0.05, 2);
-        flow.Controls.Add(Row("正面からの距離", _distance, "m"));
-        flow.Controls.Add(Row("左右オフセット", _rightOffset, "m（+で右）"));
-        flow.Controls.Add(Row("上下オフセット", _upOffset, "m（+で上）"));
-        flow.Controls.Add(_upright);
-
-        var buttons = new FlowLayoutPanel { AutoSize = true, WrapContents = false, Padding = new Padding(0, 6, 0, 0) };
-        var place = new Button { Text = "正面に配置", Width = 130, Height = 34 };
-        place.Click += (_, _) => PlaceInFront(show: true);
-        buttons.Controls.Add(place);
-        _toggleButton.Click += (_, _) => SetVisible(!_visible);
-        buttons.Controls.Add(_toggleButton);
-        _panelButton.Click += (_, _) => ToggleSettingsUi();
-        buttons.Controls.Add(_panelButton);
-        var reconnect = new Button { Text = "SteamVR 再接続", Width = 140, Height = 34 };
-        reconnect.Click += (_, _) => { Disconnect(); Connect(); };
-        buttons.Controls.Add(reconnect);
-        flow.Controls.Add(buttons);
-
-        group.Controls.Add(flow);
-        return group;
-    }
-
-    private GroupBox BuildFineGroup()
-    {
-        var group = new GroupBox { Text = "微調整（空間座標・Standing 原点）", Dock = DockStyle.Top, AutoSize = true, Padding = new Padding(10, 6, 10, 10) };
-        var flow = new FlowLayoutPanel { Dock = DockStyle.Fill, FlowDirection = FlowDirection.TopDown, AutoSize = true, WrapContents = false };
-
-        _posX = Num(-20, 20, 0.01, 2);
-        _posY = Num(-2, 10, 0.01, 2);
-        _posZ = Num(-20, 20, 0.01, 2);
-        _yaw = Num(-180, 180, 1, 1);
-        _pitch = Num(-90, 90, 1, 1);
-        _roll = Num(-180, 180, 1, 1);
-        flow.Controls.Add(Row("位置 X / Y / Z", Triple(_posX, _posY, _posZ), "m"));
-        flow.Controls.Add(Row("回転 Yaw/Pitch/Roll", Triple(_yaw, _pitch, _roll), "度"));
-
-        group.Controls.Add(flow);
-        return group;
-
-        static Control Triple(NumericUpDown a, NumericUpDown b, NumericUpDown c)
-        {
-            var p = new FlowLayoutPanel { AutoSize = true, WrapContents = false };
-            foreach (var n in new[] { a, b, c }) { n.Width = 82; p.Controls.Add(n); }
-            return p;
-        }
-    }
-
-    private void ApplySettingsToControls()
-    {
-        _suppress = true;
-        _width.Value = Clamp(_settings.Width, _width);
-        _height.Value = Clamp(_settings.Height, _height);
-        _alpha.Value = Clamp(_settings.AlphaPercent, _alpha);
-        _distance.Value = Clamp(_settings.Distance, _distance);
-        _rightOffset.Value = Clamp(_settings.RightOffset, _rightOffset);
-        _upOffset.Value = Clamp(_settings.UpOffset, _upOffset);
-        _upright.Checked = _settings.Upright;
-        _posX.Value = Clamp(_settings.PosX, _posX);
-        _posY.Value = Clamp(_settings.PosY, _posY);
-        _posZ.Value = Clamp(_settings.PosZ, _posZ);
-        _yaw.Value = Clamp(_settings.Yaw, _yaw);
-        _pitch.Value = Clamp(_settings.Pitch, _pitch);
-        _roll.Value = Clamp(_settings.Roll, _roll);
-        _colorPreview.BackColor = Color.FromArgb(_settings.ColorArgb);
-        _suppress = false;
-
-        static decimal Clamp(double v, NumericUpDown n) =>
-            Math.Min(n.Maximum, Math.Max(n.Minimum, (decimal)v));
-    }
-
-    private void WireEvents()
-    {
-        foreach (var n in new[] { _width, _height })
-            n.ValueChanged += (_, _) => { if (!_suppress) { ReadShape(); RedrawUi(force: true); SaveSettings(); } };
-        _alpha.ValueChanged += (_, _) => { if (!_suppress) { ReadShape(); ApplyAlpha(); SaveSettings(); } };
-        foreach (var n in new[] { _distance, _rightOffset, _upOffset })
-            n.ValueChanged += (_, _) => { if (!_suppress) { ReadPlacement(); SaveSettings(); } };
-        _upright.CheckedChanged += (_, _) => { if (!_suppress) { _settings.Upright = _upright.Checked; SaveSettings(); } };
-        foreach (var n in new[] { _posX, _posY, _posZ, _yaw, _pitch, _roll })
-            n.ValueChanged += (_, _) =>
-            {
-                if (_suppress) return;
-                ReadTransform();
-                _settings.Placed = true;
-                ApplyTransform();
-                SaveSettings();
-            };
-    }
-
-    private void ReadShape()
-    {
-        _settings.Width = (double)_width.Value;
-        _settings.Height = (double)_height.Value;
-        _settings.AlphaPercent = (double)_alpha.Value;
-    }
-
-    private void ReadPlacement()
-    {
-        _settings.Distance = (double)_distance.Value;
-        _settings.RightOffset = (double)_rightOffset.Value;
-        _settings.UpOffset = (double)_upOffset.Value;
-    }
-
-    private void ReadTransform()
-    {
-        _settings.PosX = (double)_posX.Value;
-        _settings.PosY = (double)_posY.Value;
-        _settings.PosZ = (double)_posZ.Value;
-        _settings.Yaw = (double)_yaw.Value;
-        _settings.Pitch = (double)_pitch.Value;
-        _settings.Roll = (double)_roll.Value;
-    }
-
-    private void SetColor(Color color)
-    {
-        _settings.ColorArgb = Color.FromArgb(255, color.R, color.G, color.B).ToArgb();
-        _colorPreview.BackColor = Color.FromArgb(_settings.ColorArgb);
-        RedrawUi(force: true);
-        SaveSettings();
-    }
-
     // ---------- OpenVR ----------
-
-    private void SetStatus(string text) => _status.Text = text;
 
     private void Connect()
     {
@@ -401,7 +155,7 @@ internal sealed partial class MainForm : Form
         _handle = OpenVR.k_ulOverlayHandleInvalid;
         _connected = false;
         _visible = false;
-        _toggleButton.Text = "表示する";
+        ToggleButton.Content = "表示する";
         try { OpenVR.Shutdown(); } catch { /* ignore */ }
     }
 
@@ -490,12 +244,12 @@ internal sealed partial class MainForm : Form
         _settings.Placed = true;
 
         _suppress = true;
-        _posX.Value = ClampDec(_settings.PosX, _posX);
-        _posY.Value = ClampDec(_settings.PosY, _posY);
-        _posZ.Value = ClampDec(_settings.PosZ, _posZ);
-        _yaw.Value = ClampDec(_settings.Yaw, _yaw);
-        _pitch.Value = ClampDec(_settings.Pitch, _pitch);
-        _roll.Value = ClampDec(_settings.Roll, _roll);
+        PosXBox.Value = _settings.PosX;
+        PosYBox.Value = _settings.PosY;
+        PosZBox.Value = _settings.PosZ;
+        YawBox.Value = _settings.Yaw;
+        PitchBox.Value = _settings.Pitch;
+        RollBox.Value = _settings.Roll;
         _suppress = false;
 
         ApplyTransform();
@@ -503,9 +257,6 @@ internal sealed partial class MainForm : Form
         if (show) SetVisible(true);
         SetStatus($"空間座標 ({center.X:F2}, {center.Y:F2}, {center.Z:F2}) m に固定配置しました。頭を動かしても動きません。");
     }
-
-    private static decimal ClampDec(double v, NumericUpDown n) =>
-        Math.Min(n.Maximum, Math.Max(n.Minimum, (decimal)v));
 
     private static double RadToDeg(double r) => r * 180.0 / Math.PI;
     private static double DegToRad(double d) => d * Math.PI / 180.0;
@@ -572,21 +323,9 @@ internal sealed partial class MainForm : Form
             return;
         }
         _visible = visible;
-        _toggleButton.Text = visible ? "非表示にする" : "表示する";
+        ToggleButton.Content = visible ? "非表示にする" : "表示する";
         if (!visible && _settingsUiVisible)
             SetSettingsUi(false);
-    }
-
-    protected override void WndProc(ref Message msg)
-    {
-        const int wmHotkey = 0x0312;
-        if (msg.Msg == wmHotkey)
-        {
-            if (msg.WParam.ToInt32() == HotkeyToggle) SetVisible(!_visible);
-            else if (msg.WParam.ToInt32() == HotkeyPlace) PlaceInFront(show: true);
-            else if (msg.WParam.ToInt32() == HotkeyPanel) ToggleSettingsUi();
-        }
-        base.WndProc(ref msg);
     }
 
     // ---------- settings persistence ----------

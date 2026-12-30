@@ -1,6 +1,12 @@
+using System;
+using System.Collections.Generic;
+using System.Drawing;
 using System.Drawing.Imaging;
+using System.Linq;
 using System.Runtime.InteropServices;
+using System.Windows.Threading;
 using Valve.VR;
+using DrawingFontStyle = System.Drawing.FontStyle;
 
 namespace RealOverlay;
 
@@ -10,7 +16,7 @@ namespace RealOverlay;
 /// frame, takes laser mouse input, and dragging the border resizes it.
 /// The same UI is also available on the SteamVR dashboard overlay.
 /// </summary>
-internal sealed partial class MainForm
+internal sealed partial class MainWindow
 {
     private const string DashboardKey = "erish.realoverlay.dashboard";
     private const int PanelTexW = 1024;
@@ -24,7 +30,7 @@ internal sealed partial class MainForm
     private float CanvasMargin => _settingsUiVisible ? HandleMargin : 0f;
     private float CanvasPanelH => PanelTexH + CanvasMargin;
 
-    private readonly System.Windows.Forms.Timer _vrTimer = new() { Interval = 33 };
+    private readonly DispatcherTimer _vrTimer = new() { Interval = TimeSpan.FromMilliseconds(33) };
 
     private ulong _dashboardHandle = OpenVR.k_ulOverlayHandleInvalid;
     private ulong _thumbnailHandle = OpenVR.k_ulOverlayHandleInvalid;
@@ -179,7 +185,7 @@ internal sealed partial class MainForm
     }
 
     private void UpdatePanelButton() =>
-        _panelButton.Text = _settingsUiVisible ? "VR設定UI非表示" : "VR設定UI表示";
+        PanelButton.Content = _settingsUiVisible ? "VR設定UI非表示" : "VR設定UI表示";
 
     private void ToggleSettingsUi()
     {
@@ -391,7 +397,7 @@ internal sealed partial class MainForm
         using var border = new Pen(Color.Cyan, 4);
         g.FillRectangle(bg, HandleRect);
         g.DrawRectangle(border, HandleRect.X, HandleRect.Y, HandleRect.Width, HandleRect.Height);
-        using var font = new Font("Yu Gothic UI", 26, FontStyle.Bold);
+        using var font = new Font("Yu Gothic UI", 26, DrawingFontStyle.Bold);
         using var white = new SolidBrush(Color.White);
         var format = new StringFormat
         {
@@ -411,8 +417,8 @@ internal sealed partial class MainForm
 
     private void DrawUiElements(Graphics g)
     {
-        using var titleFont = new Font("Yu Gothic UI", 34, FontStyle.Bold);
-        using var font = new Font("Yu Gothic UI", 25, FontStyle.Bold);
+        using var titleFont = new Font("Yu Gothic UI", 34, DrawingFontStyle.Bold);
+        using var font = new Font("Yu Gothic UI", 25, DrawingFontStyle.Bold);
         using var smallFont = new Font("Yu Gothic UI", 21);
         using var white = new SolidBrush(Color.White);
         using var gray = new SolidBrush(Color.FromArgb(180, 195, 215));
@@ -1180,7 +1186,7 @@ internal sealed partial class MainForm
     private void SyncDesktopControls()
     {
         ApplySettingsToControls();
-        _toggleButton.Text = _visible ? "非表示にする" : "表示する";
+        ToggleButton.Content = _visible ? "非表示にする" : "表示する";
         UpdatePanelButton();
     }
 }

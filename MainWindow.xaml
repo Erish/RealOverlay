@@ -1,0 +1,119 @@
+<Window x:Class="RealOverlay.MainWindow"
+        x:ClassModifier="internal"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:local="clr-namespace:RealOverlay"
+        Title="RealOverlay - SteamVR グリーンバック"
+        Width="540" Height="740" MinWidth="500" MinHeight="640"
+        FontFamily="Yu Gothic UI" FontSize="13">
+    <Window.Resources>
+        <Style TargetType="GroupBox">
+            <Setter Property="Margin" Value="0,4,0,4"/>
+            <Setter Property="Padding" Value="10,6,10,10"/>
+        </Style>
+        <Style TargetType="local:NumericBox">
+            <Setter Property="Width" Value="96"/>
+            <Setter Property="Height" Value="26"/>
+            <Setter Property="VerticalContentAlignment" Value="Center"/>
+        </Style>
+        <Style x:Key="RowLabel" TargetType="TextBlock">
+            <Setter Property="Width" Value="150"/>
+            <Setter Property="Height" Value="26"/>
+            <Setter Property="VerticalAlignment" Value="Center"/>
+        </Style>
+        <Style x:Key="UnitLabel" TargetType="TextBlock">
+            <Setter Property="Margin" Value="4,0,0,0"/>
+            <Setter Property="VerticalAlignment" Value="Center"/>
+        </Style>
+        <Style x:Key="Row" TargetType="StackPanel">
+            <Setter Property="Orientation" Value="Horizontal"/>
+            <Setter Property="Margin" Value="0,2,0,2"/>
+        </Style>
+    </Window.Resources>
+
+    <StackPanel Margin="10">
+        <TextBlock x:Name="StatusText" Height="42" Padding="4,6,4,0" TextWrapping="Wrap"/>
+
+        <GroupBox Header="形状">
+            <StackPanel>
+                <StackPanel Style="{StaticResource Row}">
+                    <TextBlock Style="{StaticResource RowLabel}" Text="幅"/>
+                    <local:NumericBox x:Name="WidthBox" Minimum="0.05" Maximum="20" Step="0.05" Decimals="2"/>
+                    <TextBlock Style="{StaticResource UnitLabel}" Text="m"/>
+                </StackPanel>
+                <StackPanel Style="{StaticResource Row}">
+                    <TextBlock Style="{StaticResource RowLabel}" Text="高さ"/>
+                    <local:NumericBox x:Name="HeightBox" Minimum="0.05" Maximum="20" Step="0.05" Decimals="2"/>
+                    <TextBlock Style="{StaticResource UnitLabel}" Text="m"/>
+                </StackPanel>
+                <StackPanel Style="{StaticResource Row}">
+                    <TextBlock Style="{StaticResource RowLabel}" Text="不透明度"/>
+                    <local:NumericBox x:Name="AlphaBox" Minimum="5" Maximum="100" Step="5" Decimals="0"/>
+                    <TextBlock Style="{StaticResource UnitLabel}" Text="%（クロマキーは 100% 推奨）"/>
+                </StackPanel>
+                <StackPanel Style="{StaticResource Row}">
+                    <TextBlock Style="{StaticResource RowLabel}" Text="色"/>
+                    <Border x:Name="ColorPreview" Width="44" Height="24"
+                            BorderBrush="Black" BorderThickness="1"/>
+                    <Button Content="緑" Width="64" Height="26" Margin="4,0,0,0" Click="OnGreenClick"/>
+                    <Button Content="青" Width="64" Height="26" Margin="4,0,0,0" Click="OnBlueClick"/>
+                    <Button Content="マゼンタ" Width="64" Height="26" Margin="4,0,0,0" Click="OnMagentaClick"/>
+                    <Button Content="カスタム…" Width="88" Height="26" Margin="4,0,0,0" Click="OnCustomColorClick"/>
+                </StackPanel>
+            </StackPanel>
+        </GroupBox>
+
+        <GroupBox Header="配置">
+            <StackPanel>
+                <StackPanel Style="{StaticResource Row}">
+                    <TextBlock Style="{StaticResource RowLabel}" Text="正面からの距離"/>
+                    <local:NumericBox x:Name="DistanceBox" Minimum="0.2" Maximum="20" Step="0.1" Decimals="2"/>
+                    <TextBlock Style="{StaticResource UnitLabel}" Text="m"/>
+                </StackPanel>
+                <StackPanel Style="{StaticResource Row}">
+                    <TextBlock Style="{StaticResource RowLabel}" Text="左右オフセット"/>
+                    <local:NumericBox x:Name="RightOffsetBox" Minimum="-10" Maximum="10" Step="0.05" Decimals="2"/>
+                    <TextBlock Style="{StaticResource UnitLabel}" Text="m（+で右）"/>
+                </StackPanel>
+                <StackPanel Style="{StaticResource Row}">
+                    <TextBlock Style="{StaticResource RowLabel}" Text="上下オフセット"/>
+                    <local:NumericBox x:Name="UpOffsetBox" Minimum="-5" Maximum="5" Step="0.05" Decimals="2"/>
+                    <TextBlock Style="{StaticResource UnitLabel}" Text="m（+で上）"/>
+                </StackPanel>
+                <CheckBox x:Name="UprightCheck" Content="垂直に立てる（頭の傾きに合わせない）"
+                          Margin="0,2,0,2"/>
+                <StackPanel Orientation="Horizontal" Margin="0,6,0,0">
+                    <Button Content="正面に配置" Width="130" Height="34" Click="OnPlaceClick"/>
+                    <Button x:Name="ToggleButton" Content="表示する" Width="130" Height="34"
+                            Margin="4,0,0,0" Click="OnToggleClick"/>
+                    <Button x:Name="PanelButton" Content="VR設定UI表示" Width="110" Height="34"
+                            Margin="4,0,0,0" Click="OnPanelClick"/>
+                    <Button Content="SteamVR 再接続" Width="140" Height="34"
+                            Margin="4,0,0,0" Click="OnReconnectClick"/>
+                </StackPanel>
+            </StackPanel>
+        </GroupBox>
+
+        <GroupBox Header="微調整（空間座標・Standing 原点）">
+            <StackPanel>
+                <StackPanel Style="{StaticResource Row}">
+                    <TextBlock Style="{StaticResource RowLabel}" Text="位置 X / Y / Z"/>
+                    <local:NumericBox x:Name="PosXBox" Width="82" Minimum="-20" Maximum="20" Step="0.01" Decimals="2"/>
+                    <local:NumericBox x:Name="PosYBox" Width="82" Margin="4,0,0,0" Minimum="-2" Maximum="10" Step="0.01" Decimals="2"/>
+                    <local:NumericBox x:Name="PosZBox" Width="82" Margin="4,0,0,0" Minimum="-20" Maximum="20" Step="0.01" Decimals="2"/>
+                    <TextBlock Style="{StaticResource UnitLabel}" Text="m"/>
+                </StackPanel>
+                <StackPanel Style="{StaticResource Row}">
+                    <TextBlock Style="{StaticResource RowLabel}" Text="回転 Yaw/Pitch/Roll"/>
+                    <local:NumericBox x:Name="YawBox" Width="82" Minimum="-180" Maximum="180" Step="1" Decimals="1"/>
+                    <local:NumericBox x:Name="PitchBox" Width="82" Margin="4,0,0,0" Minimum="-90" Maximum="90" Step="1" Decimals="1"/>
+                    <local:NumericBox x:Name="RollBox" Width="82" Margin="4,0,0,0" Minimum="-180" Maximum="180" Step="1" Decimals="1"/>
+                    <TextBlock Style="{StaticResource UnitLabel}" Text="度"/>
+                </StackPanel>
+            </StackPanel>
+        </GroupBox>
+
+        <TextBlock Padding="4,8,4,0" TextWrapping="Wrap"
+                   Text="配置後は SteamVR 空間（Standing 原点）に固定され、頭を回転・移動しても動きません。&#x0a;SteamVR内パネル: コントローラーを向けてトリガーで操作（ダッシュボードにも表示）&#x0a;ホットキー: Ctrl+Alt+G 表示/非表示、Ctrl+Alt+R 正面に再配置、Ctrl+Alt+C VRパネル&#x0a;Virtual Desktop 側でパススルーのクロマキー色をこの色に合わせてください。"/>
+    </StackPanel>
+</Window>
