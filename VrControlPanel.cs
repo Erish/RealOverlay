@@ -856,6 +856,11 @@ internal sealed partial class MainForm
         var planePoint = _handleStartCenter + _handleStartBack * depthShift;
         if (!RayPlaneHit(origin, direction, planePoint, back, out var hit)) return;
         var center = hit + _handleGrabOffset + HandleOffsetFromCenter(up) * -1;
+        // Enforce depth: the center's depth along the grab-time axis is
+        // exactly the push/pull amount, so rotating (pitch/yaw) while
+        // moving sideways can never move the screen nearer or farther.
+        double centerDepth = Dot(center + _handleStartCenter * -1, _handleStartBack);
+        center += _handleStartBack * (depthShift - centerDepth);
         if (Math.Abs(center.X - _settings.PosX) < 0.001 &&
             Math.Abs(center.Y - _settings.PosY) < 0.001 &&
             Math.Abs(center.Z - _settings.PosZ) < 0.001 &&
