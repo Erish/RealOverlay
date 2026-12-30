@@ -64,6 +64,9 @@ internal sealed partial class MainForm
     private Vec3 _handleStartCenter;
     private PointF _handleStartPoint;
     private Vec3 _handleGrabOffset; // handle center minus pointer hit point at grab
+    private double _handleStartYaw, _handleStartPitch;
+    private double _handleGrabCtrlYaw, _handleGrabCtrlPitch;
+    private double _lastAppliedYaw = double.NaN, _lastAppliedPitch = double.NaN;
 
     private sealed record PanelElement(string Id, RectangleF Rect, string Label, bool IsSlider = false);
 
@@ -679,8 +682,11 @@ internal sealed partial class MainForm
             }
         }
         _handleGrabOffset = new Vec3(0, 0, 0);
+        _handleStartYaw = _settings.Yaw;
+        _handleStartPitch = _settings.Pitch;
         if (TryGetControllerRay(_handleControllerIndex, out var rayOrigin, out var rayDir))
         {
+            (_handleGrabCtrlYaw, _handleGrabCtrlPitch) = ControllerYawPitch(rayDir);
             var (_, up0, back0) = BasisFromEuler(_settings.Yaw, _settings.Pitch, _settings.Roll);
             var handleCenter = _handleStartCenter + HandleOffsetFromCenter(up0);
             if (RayPlaneHit(rayOrigin, rayDir, _handleStartCenter, back0, out var hit))
@@ -724,6 +730,19 @@ internal sealed partial class MainForm
 
     private static double Dot(Vec3 a, Vec3 b) => a.X * b.X + a.Y * b.Y + a.Z * b.Z;
 
+    /// <summary>Yaw/pitch of the controller pointing direction, in the same
+    /// convention as the green screen's Yaw/Pitch settings.</summary>
+    private static (double Yaw, double Pitch) ControllerYawPitch(Vec3 forward) =>
+        (RadToDeg(Math.Atan2(-forward.X, -forward.Z)),
+         RadToDeg(Math.Asin(Math.Clamp(forward.Y, -1, 1))));
+
+    private static double WrapDegrees(double deg)
+    {
+        while (deg > 180) deg -= 360;
+        while (deg < -180) deg += 360;
+        return deg;
+    }
+
     private static bool RayPlaneHit(Vec3 origin, Vec3 direction,
         Vec3 planePoint, Vec3 planeNormal, out Vec3 hit)
     {
@@ -747,6 +766,12 @@ internal sealed partial class MainForm
     {
         if (!TryGetControllerRay(_handleControllerIndex, out var origin, out var direction))
             return;
+        // Controller rotation while holding the handle turns the green
+        // screen: yaw/pitch follow the pointing direction's change.
+        var (ctrlYaw, ctrlPitch) = ControllerYawPitch(direction);
+        _settings.Yaw = _handleStartYaw + WrapDegrees(ctrlYaw - _handleGrabCtrlYaw);
+        _settings.Pitch = Math.Clamp(
+            _handleStartPitch + (ctrlPitch - _handleGrabCtrlPitch), -89, 89);
         var (_, up, back) = BasisFromEuler(_settings.Yaw, _settings.Pitch, _settings.Roll);
         double depthShift = Dot(origin + _handleGrabControllerPos * -1, back);
         var planePoint = _handleStartCenter + back * depthShift;
@@ -754,8 +779,12 @@ internal sealed partial class MainForm
         var center = hit + _handleGrabOffset + HandleOffsetFromCenter(up) * -1;
         if (Math.Abs(center.X - _settings.PosX) < 0.001 &&
             Math.Abs(center.Y - _settings.PosY) < 0.001 &&
-            Math.Abs(center.Z - _settings.PosZ) < 0.001)
+            Math.Abs(center.Z - _settings.PosZ) < 0.001 &&
+            Math.Abs(WrapDegrees(_settings.Yaw - _lastAppliedYaw)) < 0.05 &&
+            Math.Abs(_settings.Pitch - _lastAppliedPitch) < 0.05)
             return;
+        _lastAppliedYaw = _settings.Yaw;
+        _lastAppliedPitch = _settings.Pitch;
         _settings.PosX = center.X;
         _settings.PosY = center.Y;
         _settings.PosZ = center.Z;
