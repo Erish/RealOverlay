@@ -242,8 +242,17 @@ internal sealed partial class MainForm
             triggerDown = ReadDigitalAction(_triggerActionHandle, hand);
         }
 
-        if (bestPoint == null && !_actionDown)
+        if (bestPoint == null)
+        {
+            // Keep the trigger state current while off-panel: entering the
+            // panel with the trigger already held must not count as a press.
+            bool anyTrigger = ReadDigitalAction(_triggerActionHandle, _leftHandHandle)
+                           || ReadDigitalAction(_triggerActionHandle, _rightHandHandle);
+            if (_actionDown && !anyTrigger && !_mouseDown)
+                HandlePointer(_pointerPx, down: false, up: true, held: false);
+            _actionDown = anyTrigger;
             return; // mouse events (if any) own the pointer
+        }
 
         bool downEdge = triggerDown && !_actionDown;
         bool upEdge = !triggerDown && _actionDown;

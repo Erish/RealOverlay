@@ -31,6 +31,8 @@ internal sealed partial class MainForm
     private DateTime _heldSince;
     private DateTime _lastRepeat;
     private string _lastPanelSignature = "";
+    private string? _lastThumbSignature;
+    private DateTime _lastMouseEventAt = DateTime.MinValue;
 
     private sealed record PanelElement(string Id, RectangleF Rect, string Label, bool IsSlider = false);
 
@@ -246,8 +248,7 @@ internal sealed partial class MainForm
             _visible, _settings.Circle, _settings.Upright,
             _settings.Width.ToString("F2"), _settings.Height.ToString("F2"),
             _settings.Distance.ToString("F2"), _settings.AlphaPercent.ToString("F0"),
-            _settings.ColorArgb, _hoverId ?? "",
-            _pointerPx is { } p ? $"{p.X:F0},{p.Y:F0}" : "");
+            _settings.ColorArgb, _hoverId ?? "", _heldButtonId ?? "");
         if (!force && signature == _lastPanelSignature) return;
         _lastPanelSignature = signature;
 
@@ -312,13 +313,6 @@ internal sealed partial class MainForm
             g.DrawString("閉じた後はダッシュボードの RealOverlay から再表示　移動・回転は長押しで連続",
                 smallFont, gray, 40, 632);
 
-            if (_pointerPx is { } pointer)
-            {
-                using var cursor = new SolidBrush(Color.Cyan);
-                g.FillEllipse(cursor, pointer.X - 10, pointer.Y - 10, 20, 20);
-                using var pen = new Pen(Color.White, 3);
-                g.DrawEllipse(pen, pointer.X - 10, pointer.Y - 10, 20, 20);
-            }
         }
 
         var rgba = BitmapToRgba(bitmap);
@@ -326,8 +320,15 @@ internal sealed partial class MainForm
             UploadRaw(_panelHandle, rgba, PanelTexW, PanelTexH);
         if (_dashboardHandle != OpenVR.k_ulOverlayHandleInvalid)
             UploadRaw(_dashboardHandle, rgba, PanelTexW, PanelTexH);
-        if (_thumbnailHandle != OpenVR.k_ulOverlayHandleInvalid)
+        string thumbSignature = string.Join("|", _visible, _settings.Circle,
+            _settings.Width.ToString("F2"), _settings.Height.ToString("F2"),
+            _settings.ColorArgb);
+        if (_thumbnailHandle != OpenVR.k_ulOverlayHandleInvalid &&
+            thumbSignature != _lastThumbSignature)
+        {
+            _lastThumbSignature = thumbSignature;
             UploadRaw(_thumbnailHandle, rgba, PanelTexW, PanelTexH);
+        }
     }
 
     private static byte[] BitmapToRgba(Bitmap bitmap)
@@ -369,6 +370,15 @@ internal sealed partial class MainForm
             PollOverlayMouseEvents(_panelHandle);
             PollOverlayMouseEvents(_dashboardHandle);
             PollInputActions();
+            // If the button-up event was lost (released off-panel), do not
+            // leave a button stuck in the held/repeating state.
+            if (_mouseDown && !_actionDown &&
+                (DateTime.Now - _lastMouseEventAt).TotalMilliseconds > 1200)
+            {
+                Log("mouse down stuck -> synthesized up");
+                _mouseDown = false;
+                HandlePointer(_pointerPx, down: false, up: true, held: false);
+            }
             if ((_mouseDown || _actionDown) && _pointerPx != null)
                 HandlePointer(_pointerPx, down: false, up: false, held: true);
         }
@@ -395,15 +405,16 @@ internal sealed partial class MainForm
             float mx = vrEvent.data.mouse.x, my = vrEvent.data.mouse.y;
             if (mx <= 1.5f && my <= 1.5f) { mx *= PanelTexW; my *= PanelTexH; }
             var point = new PointF(mx, PanelTexH - my);
-            bool down = type == EVREventType.VREvent_MouseButtonDown;
+            bool down = type == EVREventType.VREvent_MouseButtonDown && !_mouseDown;
             bool up = type == EVREventType.VREvent_MouseButtonUp;
+            _lastMouseEventAt = DateTime.Now;
             if (down) Log($"mouse down at {point} handle={handle}");
             if (up) Log($"mouse up at {point} handle={handle}");
             HandlePointer(point,
                 down: down && !_actionDown,
                 up: up && !_actionDown,
                 held: down || _mouseDown || _actionDown);
-            if (down) _mouseDown = true;
+            if (type == EVREventType.VREvent_MouseButtonDown) _mouseDown = true;
             if (up) _mouseDown = false;
         }
     }
@@ -427,6 +438,7 @@ internal sealed partial class MainForm
             else
             {
                 _heldButtonId = hit.Id;
+                Log($"button down: {hit.Id}");
                 _heldSince = DateTime.Now;
                 _lastRepeat = DateTime.Now;
                 ActivateButton(hit.Id);
