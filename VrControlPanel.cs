@@ -15,9 +15,10 @@ internal sealed partial class MainForm
     private const string DashboardKey = "erish.realoverlay.dashboard";
     private const int PanelTexW = 1024;
     private const int PanelTexH = 680;
-    private const float BorderZone = 30f; // panel-coordinate px grabbable as frame
+    private const float BorderZone = 48f; // panel-coordinate px grabbable as frame
     private const float HandleMargin = 96f; // panel-coordinate px above the green screen
     private static readonly RectangleF HandleRect = new(372, -84, 280, 66);
+    private static readonly RectangleF HandleHitRect = new(332, -96, 360, 92);
     private float CanvasMargin => _settingsUiVisible ? HandleMargin : 0f;
     private float CanvasPanelH => PanelTexH + CanvasMargin;
 
@@ -535,7 +536,8 @@ internal sealed partial class MainForm
                 ApplyHandlePoseDrag();
             // If the button-up event was lost (released off-panel), do not
             // leave a button stuck in the held/repeating state.
-            if (_mouseDown && !_actionDown &&
+            if (_mouseDown && !_actionDown && !_draggingHandle && !_resizing
+                && _dragSliderId == null &&
                 (DateTime.Now - _lastMouseEventAt).TotalMilliseconds > 1200)
             {
                 Log("mouse down stuck -> synthesized up");
@@ -594,11 +596,11 @@ internal sealed partial class MainForm
         var hit = point is { } p
             ? elements.FirstOrDefault(e => e.Rect.Contains(p))
             : null;
-        _hoverId = fromGreen && _settingsUiVisible && point is { } hp && HandleRect.Contains(hp)
+        _hoverId = fromGreen && _settingsUiVisible && point is { } hp && HandleHitRect.Contains(hp)
             ? "handle"
             : hit?.Id;
 
-        if (down && fromGreen && _settingsUiVisible && point is { } hdp && HandleRect.Contains(hdp))
+        if (down && fromGreen && _settingsUiVisible && point is { } hdp && HandleHitRect.Contains(hdp))
         {
             StartHandleDrag(hdp);
         }

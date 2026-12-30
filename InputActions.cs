@@ -81,7 +81,7 @@ internal sealed partial class MainForm
         {
           "actions": [
             { "name": "/actions/main/in/trigger", "type": "boolean", "requirement": "suggested" },
-            { "name": "/actions/main/in/grip", "type": "boolean", "requirement": "optional" }
+            { "name": "/actions/main/in/grip", "type": "boolean", "requirement": "suggested" }
           ],
           "action_sets": [
             { "name": "/actions/main", "usage": "leftright" }
@@ -185,10 +185,28 @@ internal sealed partial class MainForm
 
         bool leftGrip = ReadDigitalAction(_gripActionHandle, _leftHandHandle);
         bool rightGrip = ReadDigitalAction(_gripActionHandle, _rightHandHandle);
+        // Legacy fallback: while the settings UI is interactive the grip
+        // action can stop updating, which made both-grips open but not
+        // close. The legacy button state still reports grips.
+        if (!leftGrip || !rightGrip)
+        {
+            int legacyGrips = 0;
+            for (uint i = 1; i < OpenVR.k_unMaxTrackedDeviceCount; i++)
+            {
+                if (OpenVR.System.GetTrackedDeviceClass(i) != ETrackedDeviceClass.Controller)
+                    continue;
+                var state = new VRControllerState_t();
+                if (OpenVR.System.GetControllerState(i, ref state,
+                        (uint)Marshal.SizeOf<VRControllerState_t>())
+                    && (state.ulButtonPressed & (1UL << (int)EVRButtonId.k_EButton_Grip)) != 0)
+                    legacyGrips++;
+            }
+            if (legacyGrips >= 2) { leftGrip = true; rightGrip = true; }
+        }
         bool bothGrips = leftGrip && rightGrip;
         if (bothGrips && !_bothGripActionsWereDown)
         {
-            Log("both grips (action) -> toggle settings UI");
+            Log($"both grips -> toggle settings UI (was visible={_settingsUiVisible})");
             ToggleSettingsUi();
         }
         _bothGripActionsWereDown = bothGrips;
